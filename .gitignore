@@ -1,0 +1,21 @@
+/node_modules/
+/coverage/
+*.csv
+*.kdbx
+*.log
+.env*
+/bin/
+/obj/
+/preview/
+/dist/
+**/bin/
+**/obj/
+*.pdb
+*.used
+*.receipt
+/demo-data/
+# One-off desktop test evidence stays on the originating machine.
+/test/desktop/VideoProof.cs
+/test/desktop/VideoVerification.cs
+/test/qq/QqOneTrial.cs
+/test/qq/QqProof.cs

@@ -1,0 +1,8 @@
+github.com/tobischo/argon2 v0.2.0 h1:qo701fE9AsxHUIfHlO9HxBwMgvsW+ADgddXP5GVYvaA=
+github.com/tobischo/argon2 v0.2.0/go.mod h1:CcHsOigH7ztpY+OxaaVC7F4z1RXDU51vXIu/B6gKbho=
+github.com/tobischo/gokeepasslib/v3 v3.7.2 h1:fEHhXDV2JTCyTP+VptFrmsfo9emOq7HEKHE1aWbD0oY=
+github.com/tobischo/gokeepasslib/v3 v3.7.2/go.mod h1:pxTLLauNaWTQE75F5JDf6ome+5QbVaRAZ5aomeH4JM4=
+golang.org/x/crypto v0.61.0 h1:+NM0C+V6ik1W6g+IfnOCluS/oMe9xRcsUPWL5QRmLqU=
+golang.org/x/crypto v0.61.0/go.mod h1:TGXmdml0XUWQoOrnHpTCpkjJrNiVRC+uPNmK7V7E5Zs=
+golang.org/x/sys v0.51.0 h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=
+golang.org/x/sys v0.51.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=

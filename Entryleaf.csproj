@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <Product>Entryleaf</Product>
+    <Version>0.1.0-preview.1</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>
+    <TargetFramework>net10.0-windows10.0.22000.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <WindowsSdkPackageVersion>10.0.22000.57</WindowsSdkPackageVersion>
+    <RestoreSources>$(MSBuildProjectDirectory)\obj\windows-sdk</RestoreSources>
+    <RestorePackagesPath>$(MSBuildProjectDirectory)\obj\local-packages</RestorePackagesPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <UseWPF>true</UseWPF>
+    <DefineConstants>$(DefineConstants);DESKTOP_CHECK</DefineConstants>
+    <OutputPath>bin\$(Configuration)\Kdbx\net10.0-windows\</OutputPath>
+    <Nullable>enable</Nullable>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon Condition="Exists('art/Entryleaf.ico')">art/Entryleaf.ico</ApplicationIcon>
+    <NuGetAudit>false</NuGetAudit>
+    <DefaultItemExcludes>$(DefaultItemExcludes);art/**;test/partner/**;test/qq/**;test/desktop/**</DefaultItemExcludes>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)'=='Partner'">
+    <DefineConstants>$(DefineConstants);PARTNER_CHECK</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(Configuration)'=='Partner'">
+    <Compile Include="obj/partner-build/VerifiedHost.g.cs" />
+    <None Include="obj/partner-host/GardenDesk.exe;obj/partner-host/GardenDesk.dll;obj/partner-host/GardenDesk.deps.json;obj/partner-host/GardenDesk.runtimeconfig.json" Link="partner/%(Filename)%(Extension)" CopyToOutputDirectory="Always" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Remove="test/kdbx/**/*.cs" />
+    <None Update="LICENSE;NOTICE.md;NOTICE-MIT.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="test/kdbx/THIRD_PARTY_NOTICES.md" TargetPath="THIRD_PARTY_NOTICES.md" CopyToOutputDirectory="PreserveNewest" />
+    <Compile Include="test/desktop/DesktopTarget.cs" Link="Desktop/DesktopTarget.cs" />
+    <Compile Include="test/desktop/MusicAccessibility.cs" Link="Desktop/MusicAccessibility.cs" />
+    <Compile Include="test/desktop/VideoSuggestionSession.cs" Link="Desktop/VideoSuggestionSession.cs" />
+    <Compile Include="test/qq/QqNotice.cs" Link="Desktop/TrialNotice.cs" />
+    <Compile Include="obj/kdbx-check/VaultDigest.g.cs" />
+    <None Include="obj/kdbx-check/Entryleaf.Vault.exe" Link="Entryleaf.Vault.exe" CopyToOutputDirectory="Always" />
+  </ItemGroup>
+  <Target Name="BuildDemoVault" BeforeTargets="CoreCompile">
+    <Exec WorkingDirectory="$(MSBuildProjectDirectory)" Command="pwsh -NoProfile -File test/kdbx/check.ps1 -BuildVault" />
+  </Target>
+</Project>

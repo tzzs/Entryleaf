@@ -1,0 +1,14 @@
+{
+  "name": "local-vault-bridge",
+  "version": "0.1.0-preview.1",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test test/preview.test.mjs",
+    "demo": "node src/demo.mjs"
+  }
+}

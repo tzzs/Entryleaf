@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>
+    <UseWPF>true</UseWPF>
+    <DefineConstants>$(DefineConstants);DESKTOP_CHECK</DefineConstants>
+    <DefineConstants Condition="'$(DesktopProof)' == 'true' and Exists('VideoProof.cs') and Exists('VideoVerification.cs')">$(DefineConstants);DESKTOP_PROOF</DefineConstants>
+    <Nullable>enable</Nullable>
+    <ApplicationIcon>../../art/Entryleaf.ico</ApplicationIcon>
+    <ApplicationManifest>../../app.manifest</ApplicationManifest>
+    <NuGetAudit>false</NuGetAudit>
+    <RestoreSources>$(MSBuildProjectDirectory)\..\..\obj\windows-sdk</RestoreSources>
+    <RestorePackagesPath>$(MSBuildProjectDirectory)\..\..\obj\local-packages</RestorePackagesPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <OutputPath>$(MSBuildProjectDirectory)\..\..\bin\DesktopCheck\</OutputPath>
+    <OutputPath Condition="'$(DesktopProof)' == 'true'">$(MSBuildProjectDirectory)\..\..\bin\DesktopProof\</OutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../WindowsSession.cs" Link="WindowsSession.cs" />
+    <Compile Include="../qq/QqNotice.cs" Link="TrialNotice.cs" />
+  </ItemGroup>
+</Project>

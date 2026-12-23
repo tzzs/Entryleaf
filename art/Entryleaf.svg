@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <title>Entryleaf</title>
+  <path fill="#14896F" fill-rule="evenodd" d="
+      M 2 30 L 2 7 C 2 4 4 2 7 2 L 21 2 C 24 2 26 4 26 7 L 26 9 L 21 9 L 21 7 L 7 7 L 7 30 Z
+      M 10 30 C 10 17 17 12 30 12 C 30 25 25 30 13 30 Z
+      M 15 26 C 15 20 19 17 25 16 C 24 22 21 26 15 26 Z"/>
+</svg>
