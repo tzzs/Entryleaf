@@ -26,21 +26,21 @@ export function previewSyntheticCsv(bytes) {
   let missingUsernameCount = 0
   let width
   let row = []
-  let field = ''
+  let start = 0
+  let length = 0
   // 0: blank field, 1: unquoted value, 2: quoted field, 3: after closing quote.
   let state = 0
-  const append = ch => {
-    if (field.length >= MaxField) reject('FIELD_SIZE')
-    field += ch
-  }
-  const endField = () => {
+  const endField = end => {
     if (row.length >= MaxColumns) reject('COLUMN_COUNT')
-    row.push(field)
-    field = ''
+    // Count decoded characters while scanning. Only doubled quotes need a copy.
+    const value = csv.slice(start, state === 3 ? end - 1 : end)
+    row.push(value.length === length ? value : value.replaceAll('""', '"'))
+    start = end + 1
+    length = 0
     state = 0
   }
-  const endRow = () => {
-    endField()
+  const endRow = end => {
+    endField(end)
     if (width === undefined) {
       if (!layouts.some(h => h.length === row.length && h.every((v, i) => v === row[i]))) reject('HEADER')
       width = row.length
@@ -54,40 +54,41 @@ export function previewSyntheticCsv(bytes) {
           || !samplePassword.startsWith('SYNTHETIC-')) reject('FIXTURE_ONLY')
       if (!username) missingUsernameCount++
     }
-    row = []
+    row.length = 0
   }
 
   for (let i = 0; i < csv.length; i++) {
     const c = csv[i]
     if (c === '\0') reject('NUL_CHARACTER')
     if (state === 2) {
-      if (c === '"') {
-        if (csv[i + 1] === '"') {
-          append(c)
-          i++
-        } else {
-          state = 3
-        }
-      } else {
-        append(c)
+      if (c === '"' && csv[i + 1] !== '"') {
+        state = 3
+        continue
       }
+      if (c === '"') i++
+      if (++length > MaxField) reject('FIELD_SIZE')
     } else if (c === ',') {
-      endField()
+      endField(i)
     } else if (c === '\n' || c === '\r') {
-      if (c === '\r' && csv[++i] !== '\n') reject('LINE_ENDING')
-      endRow()
+      if (c === '\r' && csv[i + 1] !== '\n') reject('LINE_ENDING')
+      endRow(i)
+      if (c === '\r') {
+        i++
+        start++
+      }
     } else if (state === 3) {
       reject('CSV_SYNTAX')
     } else if (c === '"' && state === 0) {
       state = 2
+      start = i + 1
     } else {
       if (c === '"') reject('CSV_SYNTAX')
       state = 1
-      append(c)
+      if (++length > MaxField) reject('FIELD_SIZE')
     }
   }
   if (state === 2) reject('CSV_SYNTAX')
-  if (row.length || state !== 0) endRow()
+  if (row.length || state !== 0) endRow(csv.length)
   if (width === undefined) reject('HEADER')
   return Object.freeze({ count, missingUsernameCount })
 }

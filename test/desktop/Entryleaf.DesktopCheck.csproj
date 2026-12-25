@@ -17,7 +17,7 @@
     <OutputPath Condition="'$(DesktopProof)' == 'true'">$(MSBuildProjectDirectory)\..\..\bin\DesktopProof\</OutputPath>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../WindowsSession.cs" Link="WindowsSession.cs" />
+    <Compile Include="../../src/Windows/WindowsSession.cs" Link="WindowsSession.cs" />
     <Compile Include="../qq/QqNotice.cs" Link="TrialNotice.cs" />
   </ItemGroup>
 </Project>

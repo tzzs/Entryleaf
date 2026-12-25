@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Immutable;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
@@ -51,7 +52,7 @@ public partial class Shell : Window
 {
     const string SampleNotice="仅限合成数据，退出后清空。";
     const string InteractionHint="单击填入，或用方向键选择后按 Enter。按 Esc 收起。";
-    readonly IDemoVault vault = new MemoryVault();
+    readonly MemoryVault vault = new();
     readonly DemoStorage storage;
     readonly bool legacyCheck;
     readonly bool interactiveSession;
@@ -59,7 +60,7 @@ public partial class Shell : Window
     bool busy;
     int sessionEpoch, keyIndex;
     string? confirmAction;
-    Account[] accounts => vault.Snapshot();
+    ImmutableArray<Account> accounts => vault.Entries;
     Account[] pending = [];
     ILoginIntegration target;
     // Only the fixed sample catalog may be synchronized with the demo file.
@@ -125,45 +126,9 @@ public partial class Shell : Window
             return PartnerHarness.Run(args[1]).GetAwaiter().GetResult();
         return 2;
 #else
-        if (args is ["--check-management" or "--check-management-data","create" or "reopen" or "verify",var managementId] &&
-            Guid.TryParseExact(managementId,"N",out var checkId))
-            return RunManagementChecks(checkId,args[1],args[0]=="--check-management-data");
-        if (args is ["--check-batch" or "--check-batch-data", "create" or "reopen" or "verify", var runId] &&
-            Guid.TryParseExact(runId,"N",out var batchId))
-            return RunBatchChecks(batchId,args[1],args[0]=="--check-batch-data");
-        if (args is ["--test-import"]) { Import.Test(); BrowserImportChecks.Run(); return 0; }
-        if (args is ["--check-browser-import"]) return CheckBrowserImport();
-        if (args is ["--check-data" or "--check-quoted-data","create" or "reopen" or "verify",var token] && Guid.TryParseExact(token,"N",out var instance))
-        {
-            var testApp=new Application {ShutdownMode=ShutdownMode.OnExplicitShutdown};
-            testApp.Startup += async (_,_) => {
-                var view=new Shell(false,instance);
-                int code=await view.CheckData(args[1],args[0]=="--check-quoted-data");
-                view.Close();
-                testApp.Shutdown(code);
-            };
-            return testApp.Run();
-        }
-        if (args is ["--check-desktop-workflow"]) return CheckDesktopWorkflow();
-        if (args is ["--check-desktop-window"]) return CheckDesktopWindow();
-        if (args is ["--render-directory"]) return RenderDirectory();
-        if (args is ["--render-onboarding"]) return RenderOnboarding();
-        if (args is ["--check-directory"]) return RunDirectoryChecks();
-        if (args is ["--render-preview"]) return RenderPreviews();
-        if (args is ["--check-lifecycle-data","create" or "open" or "verify",var dataId] &&
-            Guid.TryParseExact(dataId,"N",out var dataRun)) return RunSampleData(args[1],dataRun);
-        if (args is ["--check-lifecycle","create" or "open" or "verify",var reviewId] &&
-            Guid.TryParseExact(reviewId,"N",out var testRun)) return RunLifecycle(args[1],testRun);
-        bool legacy = args is ["--check-ui","garden.synthetic.csv"];
-        Guid? flow = null;
-        if (args is ["--check-vault" or "--check-quoted", "create" or "reopen" or "verify", var id] && Guid.TryParseExact(id,"N",out var trial))
-            flow=trial;
-        else if (args.Length!=0 && !legacy) return 2;
+        if (args.Length != 0) return RunChecks(args);
         var app = new Application();
-        var window = new Shell(legacy, flow, args.Length==0);
-        if (legacy) window.ContentRendered += window.CheckOnce;
-        if (flow!=null) window.StartVaultChecks(args[1],args[0]=="--check-quoted");
-        return app.Run(window);
+        return app.Run(new Shell(false, null, interactive: true));
 #endif
     }
 
@@ -281,8 +246,9 @@ public partial class Shell : Window
             SystemColors.HighlightTextBrush,SystemColors.WindowBrush,SystemColors.WindowTextBrush,SystemColors.WindowBrush,
             SystemColors.WindowBrush,SystemColors.WindowBrush,SystemColors.WindowBrush,SystemColors.HighlightBrush,
             SystemColors.WindowBrush,SystemColors.WindowTextBrush];
+        var converter = new BrushConverter();
         for (int i=0;i<Keys.Length;i++)
-            Resources[Keys[i]] = contrast ? system[i] : new BrushConverter().ConvertFromString("#"+palette[i])!;
+            Resources[Keys[i]] = contrast ? system[i] : converter.ConvertFromString("#"+palette[i])!;
         // .NET 10 exposes ThemeMode in XAML. Only the runtime switch is experimental.
 #pragma warning disable WPF0001
         var mode=contrast || Theme.SelectedIndex<=0 ? System.Windows.ThemeMode.System :
@@ -290,11 +256,11 @@ public partial class Shell : Window
         if (ThemeMode!=mode) ThemeMode=mode;
 #pragma warning restore WPF0001
         Resources["Star"]=contrastMode ? Resources["Accent"] :
-            new BrushConverter().ConvertFromString(dark ? "#F59E0B" : "#D97706")!;
+            converter.ConvertFromString(dark ? "#F59E0B" : "#D97706")!;
         Resources["Danger"]=contrast ? SystemColors.HighlightBrush :
-            new BrushConverter().ConvertFromString(dark ? "#F87171" : "#C53030")!;
+            converter.ConvertFromString(dark ? "#F87171" : "#C53030")!;
         Resources["DangerText"]=contrast ? SystemColors.HighlightTextBrush :
-            new BrushConverter().ConvertFromString(dark ? "#2A0B0B" : "#FFFFFF")!;
+            converter.ConvertFromString(dark ? "#2A0B0B" : "#FFFFFF")!;
         ArrangeShell(Frame.ActualWidth > 0 ? Frame.ActualWidth : Width);
         if (managing && detail==null) RenderResults();
         if (Login.IsKeyboardFocused && Cards.Children.Count > 0) ShowCards();
@@ -370,7 +336,7 @@ public partial class Shell : Window
         if (source==null)
         {
             var single=Import.Preview(path,accounts);
-            if (single.Added.Length + accounts.Length > 10000 ||
+            if (single.Added.Length + accounts.Length > Csv.MaxRows ||
                 single.Added.Any(a=>a.Origin!=DemoSites.Origin(DemoSite.Garden))) throw new InvalidDataException();
             _=DemoStorage.Encode(single.Added);
             Preview(single.Added,$"新增 {single.Added.Length}，重复 {single.Conflicts}，缺账号 {single.Missing}。");
@@ -411,7 +377,6 @@ public partial class Shell : Window
         if (!locked && accounts.Length==0) Feedback.Text=LoginHint;
         RefreshReviewActions();
         CompactSummary.Text = Summary.Text = locked ? (storage.Exists ? "演示库已锁定" : "本地演示库尚未创建") : $"{accounts.Length} 个演示账号";
-        ArrangeShell(Frame.ActualWidth > 0 ? Frame.ActualWidth : Width);
         Status.Text = message;
         SyncControls();
     }

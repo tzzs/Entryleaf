@@ -22,9 +22,9 @@
   - **三步可视化向导**：一键复制一次性随机接收路径并尝试拉起 Chrome / Edge 密码设置页；浏览器导出保存后自动接管、**读取完毕立即删除临时明文 CSV**，后台接收时仅温和闪烁任务栏提醒，绝不抢占前台。
   - **双轨零迷路接管**：支持直接将已导出的 `.csv` **拖拽进窗口**解析；导入后提供显式「删除明文 CSV」按钮与 Chrome ↔ Edge 连续迁移引导。
   - **逐条/批量冲突决策**：按站点来源 + 区分大小写用户名去重，同批歧义项整组跳过，密码冲突默认保留原记录，支持单条勾选或「全部使用导入值 / 全部保留原记录」批量切换。
-- **纵深防窃取安全设计**（详见 [ProcessHardening.cs](ProcessHardening.cs) 与 [PersonalVault.cs](PersonalVault.cs)）
+- **纵深防窃取安全设计**（详见 [ProcessHardening.cs](src/Windows/ProcessHardening.cs) 与 [PersonalVault.cs](src/Personal/PersonalVault.cs)）
   - **磁盘加密**：个人库（`%LOCALAPPDATA%\Entryleaf\personal.vault`）采用 **12–256 位独立主密码 + 32 字节随机盐 + 600,000 次 PBKDF2-SHA256** 与当前 Windows 账户 DPAPI 组合保护，原子写入并解密回读校验。
-  - **内存按需解密**：解锁后内存中仅保留站点与脱敏名；用户名、密码与备注使用每会话随机 32 字节密钥的 **AES-256-GCM** 密封存放，仅在点击单条「显示 15 秒」时按需解密该条，锁定或超时立刻擦除密钥与缓冲区。
+  - **内存按需解密** 每条记录使用会话密钥和 AES-256-GCM 加密。搜索先匹配网站来源，未命中时逐条解密并比较名称和用户名，结束后清空临时缓冲区。单条查看会在 15 秒后收起，导入合并和写入校验也会临时还原完整记录。
   - **进程与系统级加固**：启动即禁用 WER 堆崩溃转储、启用映像加载与扩展点进程缓解策略、收紧当前进程内核对象 DACL（阻断同用户非提权进程 `OpenProcess(PROCESS_VM_READ)` 与注入）、收紧数据与临时目录 NTFS ACL。
   - **防截屏与防 UIA 抓取**：交互会话与个人库窗口启用 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`；明文显示使用 `ProtectedTextBlock` 屏蔽 Windows UI Automation 树读取；剪贴板复制路径时排除剪贴板历史、云同步与监听程序。
 - **内置合成目录、KDBX 4.1 演示库与登录建议演示**
@@ -91,7 +91,7 @@ dotnet build Entryleaf.csproj -c Release --no-restore -p:UseSharedCompilation=fa
 ```powershell
 $dll = '.\bin\Release\Kdbx\net10.0-windows\Entryleaf.dll'
 
-# 浏览器导入与安全加固全套验证（个人库加密、内存按需解密、DACL/WER/ACL/防截屏/防 UIA、拖拽与清理等 61 项断言）
+# CSV 解析、冲突处理和离屏导入流程（含个人库读写、权限、拖拽和清理）
 dotnet $dll --test-import
 dotnet $dll --check-browser-import
 
@@ -120,11 +120,13 @@ npm test
 | 文件 / 目录 | 说明 |
 | --- | --- |
 | [Shell.xaml](Shell.xaml) / [Shell.xaml.cs](Shell.xaml.cs) / [DirectoryStyles.xaml](DirectoryStyles.xaml) | 主窗口架构、主题令牌系统与全套自定义 WPF 控件样式 |
-| [PersonalVault.cs](PersonalVault.cs) / [PersonalPage.cs](PersonalPage.cs) / [PersonalImportPage.cs](PersonalImportPage.cs) | 个人密码库（PBKDF2 + DPAPI 持久化、AES-GCM 内存按需解密）与三步导入向导 |
-| [BrowserTransfer.cs](BrowserTransfer.cs) / [BrowserImport.cs](BrowserImport.cs) / [WindowsBrowserSources.cs](WindowsBrowserSources.cs) | 一次性路径接管、CSV 严格解析与冲突合并、Chrome/Edge 安装检测 |
-| [ProcessHardening.cs](ProcessHardening.cs) / [WindowsSession.cs](WindowsSession.cs) / [WindowsVerification.cs](WindowsVerification.cs) | 进程 DACL/缓解策略/WER 禁转储、防截屏、防 UIA、`FlashWindowEx` 与 Windows Hello 验证 |
-| [AccountDirectory.cs](AccountDirectory.cs) / [AccountManagement.cs](AccountManagement.cs) / [ToolScreens.cs](ToolScreens.cs) / [BackupReview.cs](BackupReview.cs) | 账号目录、详情/编辑、分组设置页与备份差异对比 |
-| [FloatingSuggestions.cs](FloatingSuggestions.cs) / [DemoSites.cs](DemoSites.cs) / [DemoStorage.cs](DemoStorage.cs) | 应用内登录演示、悬浮建议卡片与 KDBX 演示子进程桥接 |
+| [src/Personal/](src/Personal/) | [个人库读写](src/Personal/PersonalVault.cs)、[字段编码](src/Personal/VaultFields.cs)、[浏览器导入](src/Personal/BrowserImport.cs)、[冲突确认](src/Personal/PersonalReviewPage.cs)和[账号查找](src/Personal/PersonalDirectory.cs) |
+| [src/Csv.cs](src/Csv.cs) | 两种导入共用的文件读取、CSV 语法与容量限制。个人库和演示库分别校验表头、记录与冲突规则 |
+| [src/Demo/](src/Demo/) | 合成账号目录、登录建议、[KDBX 子进程桥接](src/Demo/DemoStorage.cs)和备份预览 |
+| [src/UI/](src/UI/) | 通用工具页、偏好设置、站点标记和桌面测试选项 |
+| [src/Windows/](src/Windows/) | 进程加固、路径检查、系统会话和 Windows Hello 验证 |
+| [test/checks/](test/checks/) | 与主程序一起编译的诊断命令和回归检查，入口见 [CheckRunner.cs](test/checks/CheckRunner.cs) |
+| [src/preview.mjs](src/preview.mjs) | 只返回合成 CSV 统计信息的 Node 原型，使用 [Node 测试](test/preview.test.mjs)单独验证 |
 | [test/kdbx/](test/kdbx/cmd/demovault/main.go) | KDBX 4.1 演示读写组件与 Go 单元测试 |
 
 ---

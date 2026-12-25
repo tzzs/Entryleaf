@@ -18,6 +18,13 @@ test('accepts LF, no final newline, and an empty username', () => {
 test('accepts a header-only fixture', () => {
   assert.deepEqual(parse(four + '\n'), { count: 0, missingUsernameCount: 0 })
 })
+test('counts decoded quotes at the field limit and resets after CRLF', () => {
+  const note = '""'.repeat(16_384)
+  const csv = five + '\r\n' + row + ',"' + note + '"\r\n' + row.replace('demo-dev', '""') + ','
+  assert.deepEqual(parse(csv), { count: 2, missingUsernameCount: 1 })
+  invalid(five + '\n' + row + ',"' + note + 'x"', 'FIELD_SIZE')
+  invalid(four + '\n' + row.replace('demo-dev', '"demo-""dev"'), 'FIXTURE_ONLY')
+})
 test('allows no extra or duplicate columns', () => {
   invalid(five + ',name', 'COLUMN_COUNT')
   invalid(four + ',name', 'HEADER')

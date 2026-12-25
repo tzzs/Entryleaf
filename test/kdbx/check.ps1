@@ -58,7 +58,10 @@ if ($BuildVault) {
     if ($LASTEXITCODE -ne 0) {throw 'Demo backend build failed'}
     $hash=(Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash
     $type='namespace Entryleaf; internal static class BuiltVault { internal const string SHA256="'+$hash+'"; }'
-    $type | Set-Content -LiteralPath (Join-Path $base 'VaultDigest.g.cs') -Encoding ascii
+    $digest = Join-Path $base 'VaultDigest.g.cs'
+    if (!(Test-Path -LiteralPath $digest) -or (Get-Content -LiteralPath $digest -Raw) -cne $type) {
+        Set-Content -LiteralPath $digest -Value $type -Encoding ascii -NoNewline
+    }
 } else {
     & $go test -mod=readonly -buildvcs=false -trimpath -count=1 -timeout=90s -v ./...
 }

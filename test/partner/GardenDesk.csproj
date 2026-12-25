@@ -13,6 +13,6 @@
     <OutputPath>$(MSBuildProjectDirectory)\..\..\obj\partner-host\</OutputPath>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../WindowsSession.cs" Link="WindowsSession.cs" />
+    <Compile Include="../../src/Windows/WindowsSession.cs" Link="WindowsSession.cs" />
   </ItemGroup>
 </Project>

@@ -1,0 +1,152 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+
+namespace Entryleaf;
+
+public partial class Shell
+{
+    sealed partial class PersonalPage
+    {
+        void Review(BrowserImport plan, string? selectedPath)
+        {
+            acceptingDrop = false;
+            var added = plan.Added;
+            var conflicts = plan.Conflicts;
+            var replacements = new HashSet<int>();
+            string summary = $"新增 {added.Length}    密码冲突 {conflicts.Length}    重复 {plan.Duplicates}    跳过 {plan.Skipped}";
+            ShowPage($"核对 {source} 密码", summary);
+            content.Children.Add(StepBar(3));
+
+            var metrics = new UniformGrid { Columns = 2, Margin = new Thickness(-4, 4, -4, 4) };
+            void Stat(string label, int value, string tone)
+            {
+                var stack = new StackPanel();
+                var num = ToolText(value.ToString(), 20, true, tone);
+                num.FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI");
+                stack.Children.Add(num);
+                stack.Children.Add(ToolText(label, 12, false, "Muted"));
+                var tile = new Border {
+                    Child = stack, CornerRadius = new CornerRadius(11), BorderThickness = new Thickness(1),
+                    Padding = new Thickness(12, 9, 12, 9), Margin = new Thickness(4)
+                };
+                tile.SetResourceReference(Border.BackgroundProperty, "Card");
+                tile.SetResourceReference(Border.BorderBrushProperty, "SoftEdge");
+                metrics.Children.Add(tile);
+            }
+            Stat("将新增账号", added.Length, added.Length > 0 ? "Accent" : "Ink");
+            Stat("密码冲突", conflicts.Length, conflicts.Length > 0 ? "Star" : "Ink");
+            Stat("跳过重复", plan.Duplicates, "Muted");
+            Stat("无效或歧义跳过", plan.Skipped, "Muted");
+            content.Children.Add(metrics);
+
+            if (plan.Skipped > 0)
+                content.Children.Add(ToolText($"跳过的记录中，{plan.Ambiguous} 条在文件内存在同站同名的不同密码，其余网址无效、不受支持或密码为空。", 12.5, false, "Muted"));
+            if (conflicts.Length > 0)
+                content.Children.Add(ToolText("冲突项默认保留原记录。勾选后将使用导入的整条记录，包括密码、网址和备注。", 13));
+            if (selectedPath != null)
+                content.Children.Add(ToolBanner("所选 CSV 仍含明文密码。确认导入后可一键删除该文件，或自行清理。", "Danger", "DangerSoft", "DangerBorder"));
+
+            var actions = new WrapPanel();
+            var commit = ActionButton("确认导入", "CommitPersonal", Commit, true);
+            actions.Children.Add(commit);
+            actions.Children.Add(ActionButton("取消", "CancelPersonal", () => Home("已取消，个人库未更改。")));
+            content.Children.Add(actions);
+
+            bool fits = store!.Count + added.Length <= Csv.MaxRows;
+            void Update()
+            {
+                commit.IsEnabled = fits && added.Length + replacements.Count > 0;
+                Message(!fits ? "导入后会超过 10,000 条，无法提交。" :
+                    added.Length + conflicts.Length == 0 ? "没有需要写入的记录。" :
+                    $"确认后将新增 {added.Length} 条，替换 {replacements.Count} 条。", !fits);
+            }
+            Update();
+
+            Action? refreshPage = null;
+            if (conflicts.Length > 0)
+            {
+                var bulk = new WrapPanel { Margin = new Thickness(0, 6, 0, 2) };
+                void BulkAction(string title, string id, bool replace)
+                {
+                    var button = ActionButton(title, id, () => {
+                        if (replace) replacements.UnionWith(Enumerable.Range(0, conflicts.Length));
+                        else replacements.Clear();
+                        Update();
+                        refreshPage?.Invoke();
+                    });
+                    button.MinHeight = 32;
+                    button.Padding = new Thickness(12, 4, 12, 4);
+                    button.FontSize = 12.5;
+                    bulk.Children.Add(button);
+                }
+                BulkAction("全部使用导入值", "ReplaceAllPersonal", true);
+                BulkAction("全部保留原记录", "KeepAllPersonal", false);
+                content.Children.Add(bulk);
+            }
+
+            refreshPage = Pages(content, conflicts.Length + added.Length, (panel, index) => {
+                bool conflict = index < conflicts.Length;
+                var item = conflict ? conflicts[index] : added[index - conflicts.Length];
+                if (!conflict) { AddToolRow(panel, item.Origin, item.Masked, ToolText("新增", 13, true, "Accent")); return; }
+                var check = new CheckBox { Content = "使用导入值", IsChecked = replacements.Contains(index), MinHeight = 32,
+                    VerticalContentAlignment = VerticalAlignment.Center };
+                check.SetResourceReference(Control.ForegroundProperty, "Ink");
+                AutomationProperties.SetName(check, item.Origin + " " + item.Masked + " 使用导入值");
+                AutomationProperties.SetAutomationId(check, "ReplacePersonal" + index);
+                check.Checked += ChooseReplacement;
+                check.Unchecked += ChooseReplacement;
+                AddToolRow(panel, item.Origin, item.Masked + " · 密码冲突", check);
+
+                void ChooseReplacement(object sender, RoutedEventArgs e)
+                {
+                    bool previous = replacements.Contains(index);
+                    if (check.IsChecked == previous) return;
+                    if (working || !check.IsEnabled || !check.IsVisible || !Active)
+                    {
+                        check.IsChecked = previous;
+                        return;
+                    }
+                    if (check.IsChecked == true) replacements.Add(index);
+                    else replacements.Remove(index);
+                    Update();
+                }
+            });
+
+            async void Commit()
+            {
+                if (added.Length + replacements.Count == 0 || !Active) return;
+                var target = store!;
+                working = true;
+                content.IsEnabled = false;
+                Message("正在加密并核对写入结果…");
+                try
+                {
+                    var rows = plan.Merge(replacements);
+                    await Task.Run(() => target.Save(rows));
+                    if (Current)
+                    {
+                        string note = selectedPath == null ? "" : " 如不再需要原始 CSV，可点击下方按钮立即删除。";
+                        Home($"已从 {source} 新增 {added.Length} 条，替换 {replacements.Count} 条。" + note,
+                            justImported: source, cleanupCandidate: selectedPath);
+                    }
+                }
+                catch (PersonalVaultChangedException)
+                {
+                    if (Current) owner.ClearVault("个人库已被其他窗口更改。请重新解锁并核对后再导入。");
+                }
+                catch (Exception)
+                {
+                    if (Current) owner.ClearVault("无法确认写入结果。请重新打开个人库，检查文件权限和容量。");
+                }
+                finally { working = false; content.IsEnabled = true; }
+            }
+        }
+    }
+}

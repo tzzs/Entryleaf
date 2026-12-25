@@ -28,7 +28,9 @@
     <None Include="obj/partner-host/GardenDesk.exe;obj/partner-host/GardenDesk.dll;obj/partner-host/GardenDesk.deps.json;obj/partner-host/GardenDesk.runtimeconfig.json" Link="partner/%(Filename)%(Extension)" CopyToOutputDirectory="Always" />
   </ItemGroup>
   <ItemGroup>
-    <Compile Remove="test/kdbx/**/*.cs" />
+    <Compile Remove="test/**/*.cs" />
+    <!-- The diagnostic CLI exercises the same WPF partial classes as the desktop app. -->
+    <Compile Include="test/checks/*.cs" />
     <None Update="LICENSE;NOTICE.md;NOTICE-MIT.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Update="test/kdbx/THIRD_PARTY_NOTICES.md" TargetPath="THIRD_PARTY_NOTICES.md" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="test/desktop/DesktopTarget.cs" Link="Desktop/DesktopTarget.cs" />
@@ -38,7 +40,8 @@
     <Compile Include="obj/kdbx-check/VaultDigest.g.cs" />
     <None Include="obj/kdbx-check/Entryleaf.Vault.exe" Link="Entryleaf.Vault.exe" CopyToOutputDirectory="Always" />
   </ItemGroup>
-  <Target Name="BuildDemoVault" BeforeTargets="CoreCompile">
+  <!-- Generate the digest before WPF's temporary assembly. Both compilations use it. -->
+  <Target Name="BuildDemoVault" BeforeTargets="PrepareForBuild" Condition="'$(MSBuildProjectFile)' == 'Entryleaf.csproj'">
     <Exec WorkingDirectory="$(MSBuildProjectDirectory)" Command="pwsh -NoProfile -File test/kdbx/check.ps1 -BuildVault" />
   </Target>
 </Project>

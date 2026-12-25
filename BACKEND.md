@@ -2,17 +2,17 @@
 
 **演示库决策（2026-12-20 UTC）**　采用 gokeepasslib/v3 v3.7.2 处理 KDBX 4.1 演示文件。WPF 已接通限定样本的本地组件。测试口令 A 和 B 都是公开的，演示库不接收个人凭据。
 
-**浏览器导入开发构建（2026-12-24）**　[个人库](PersonalVault.cs)独立于下述演示组件，在本机通过 Windows DPAPI 当前用户与独立主密码保护导入结果。密文保存于 `%LOCALAPPDATA%\Entryleaf\personal.vault`。不使用演示库的样本编号、KDBX 文件、备份或恢复功能。格式、风险和限制见[安全说明](SECURITY.md)，操作见[导入指南](BROWSER-TRANSFER.md)。
+**浏览器导入开发构建（2026-12-24）**　[个人库](src/Personal/PersonalVault.cs)独立于下述演示组件，在本机通过 Windows DPAPI 当前用户与独立主密码保护导入结果。密文保存于 `%LOCALAPPDATA%\Entryleaf\personal.vault`。不使用演示库的样本编号、KDBX 文件、备份或恢复功能。格式、风险和限制见[安全说明](SECURITY.md)，操作见[导入指南](BROWSER-TRANSFER.md)。
 
 ## 演示库与桌面程序的连接
 
-[构建项目](Entryleaf.csproj) 先离线构建 [Windows 组件](test/kdbx/cmd/demovault/main.go)，将其摘要编入 WPF。[DemoStorage.cs](DemoStorage.cs) 启动时校验组件，使用固定工作目录。组件支持 `create`、`open`、`save`、`merge`、`edit`、`delete`、`pin`、`inspect`、`backup` 和 `restore`。WPF 与组件交换 60 位样本掩码。原有 0–14 编号保持不变。每条可另选备用演示密码（加 15）、带 `-02` 的用户名（加 30）或两者（加 45）。全部 60 个编号均为固定值。同站同名在库内只能存在一个版本，包括编号 5 和 14 对应的冲突项。不同站点允许同名。
+[构建项目](Entryleaf.csproj) 先离线构建 [Windows 组件](test/kdbx/cmd/demovault/main.go)，将其摘要编入 WPF。[DemoStorage.cs](src/Demo/DemoStorage.cs) 启动时校验组件，使用固定工作目录。组件支持 `create`、`open`、`save`、`merge`、`edit`、`delete`、`pin`、`inspect`、`backup` 和 `restore`。WPF 与组件交换 60 位样本掩码。原有 0–14 编号保持不变。每条可另选备用演示密码（加 15）、带 `-02` 的用户名（加 30）或两者（加 45）。全部 60 个编号均为固定值。同站同名在库内只能存在一个版本，包括编号 5 和 14 对应的冲突项。不同站点允许同名。
 
 - `save` 只追加。`merge` 只能加入原始 CSV 清单内编号 3–14 的记录，如替换必须逐条保留相同站点和用户名。合并无法单独删除账号。
 - `edit` 只允许一条记录切换到同一基础编号的其他变体。`delete` 只允许移除一条。所有修改都核对原库版本和结果集合，拒绝无效编号、重复身份或过期请求。
 - `pin` 只切换当前库内一条记录的 Favorite 标签。无星标的原有库可照常打开。有星标时输出额外的星标集合，必须是账号集合的子集。编辑沿用原条目的标记，合并按完整站点和用户名继承，删除移除。新增和再次导入不继承已删除条目的标记。
-- `inspect` 校验当前库版本、账号集合和备份，返回验证过的备份摘要与编号，不替换任一文件。WPF [比较页面](BackupReview.cs) 只汇总变化计数。替换已有文件时将预览版本传回组件，主库或备份版本发生变化都会拒绝。在 Windows 上实测占用、损坏、错口令与旧确认，见[故障测试](test/kdbx/cmd/demovault/failure_windows_test.go)。
-- [逐条选择](ImportChoices.cs) 在界面侧构建目标集合。[管理页面](AccountManagement.cs) 限制可编辑的选项。组件独立检查允许的集合变化，无法证明操作者的意图。此接口只用于本地演示。
+- `inspect` 校验当前库版本、账号集合和备份，返回验证过的备份摘要与编号，不替换任一文件。WPF [比较页面](src/Demo/BackupReview.cs) 只汇总变化计数。替换已有文件时将预览版本传回组件，主库或备份版本发生变化都会拒绝。在 Windows 上实测占用、损坏、错口令与旧确认，见[故障测试](test/kdbx/cmd/demovault/failure_windows_test.go)。
+- [逐条选择](src/Demo/ImportChoices.cs) 在界面侧构建目标集合。[管理页面](src/Demo/AccountManagement.cs) 限制可编辑的选项。组件独立检查允许的集合变化，无法证明操作者的意图。此接口只用于本地演示。
 
 组件实际写入 KDBX 条目，读取时解码并核对整组演示字段，只把匹配的编号、星标编号和密文摘要返回 WPF。WPF 从固定清单还原对应值。真实凭据无法通过这个接口存取。锁定撤销内存会话，退出后不持有后台进程。
 
