@@ -52,8 +52,8 @@ public partial class Shell
 
         Button Choice(string title,bool incoming)
         {
-            var b=new Button {Content=title,FontSize=12,Padding=new Thickness(1,3,1,3),
-                MinHeight=32,Margin=new Thickness(2,0,0,0)};
+            var b=new Button {Content=title,FontSize=12,Padding=new Thickness(4,3,4,3),
+                MinHeight=32,Margin=new Thickness(3,0,0,0)};
             AutomationProperties.SetName(b,label+" "+title);
             AutomationProperties.SetAutomationId(b,(incoming ? "UseNew" : "KeepOld")+DemoStorage.IndexOf(row.Item));
             MarkChoice(b,row.UseIncoming==incoming);

@@ -8,6 +8,16 @@ namespace Entryleaf;
 internal static class Session
 {
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool FlashWindowEx(ref FLASHWINFO info);
+    [StructLayout(LayoutKind.Sequential)]
+    struct FLASHWINFO
+    {
+        public uint cbSize;
+        public IntPtr hwnd;
+        public uint dwFlags;
+        public uint uCount;
+        public uint dwTimeout;
+    }
     [DllImport("wtsapi32.dll")] static extern bool WTSRegisterSessionNotification(IntPtr hwnd, int flags);
     [DllImport("wtsapi32.dll")] static extern bool WTSUnRegisterSessionNotification(IntPtr hwnd);
     [DllImport("wtsapi32.dll")] static extern bool WTSQuerySessionInformationW(
@@ -18,6 +28,20 @@ internal static class Session
     public static void Release(IntPtr hwnd) => WTSUnRegisterSessionNotification(hwnd);
     public static bool Foreground(Window owner) =>
         new WindowInteropHelper(owner).Handle == GetForegroundWindow();
+
+    // Gently flash the taskbar button without stealing focus from the browser.
+    public static void FlashTaskbar(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        var info = new FLASHWINFO {
+            cbSize = (uint)Marshal.SizeOf<FLASHWINFO>(),
+            hwnd = hwnd,
+            dwFlags = 0x00000002u | 0x0000000Cu, // FLASHW_TRAY | FLASHW_TIMERNOFG
+            uCount = 3,
+            dwTimeout = 0
+        };
+        FlashWindowEx(ref info);
+    }
 
     public static bool Unlocked()
     {

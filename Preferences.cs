@@ -88,8 +88,8 @@ public partial class Shell
         PreviewMouseWheel += (_,_) => Activity();
         PreviewTouchDown += (_,_) => Activity();
         StateChanged += (_,_) => {
-            if (settings.MinimizeLock && WindowState == WindowState.Minimized && (!locked || browsing || busy))
-                ClearVault("窗口已最小化，演示会话已锁定。");
+            if (settings.MinimizeLock && WindowState == WindowState.Minimized && (!locked || browsing || busy || personal != null))
+                ClearVault("窗口已最小化，已锁定。");
         };
         idleWatch.Tick += (_,_) => CheckIdle(Environment.TickCount64);
         Loaded += (_,_) => idleWatch.Start();
@@ -104,8 +104,8 @@ public partial class Shell
 
     bool CheckIdle(long now)
     {
-        if ((locked && !browsing) || now - lastInteraction < settings.IdleMinutes * 60000L) return false;
-        ClearVault("长时间未操作，演示会话已锁定。");
+        if ((locked && !browsing && personal == null) || now - lastInteraction < settings.IdleMinutes * 60000L) return false;
+        ClearVault("长时间未操作，已锁定。");
         return true;
     }
 

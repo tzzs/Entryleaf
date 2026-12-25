@@ -103,17 +103,18 @@ public partial class Shell
                 Require(!w.ToolsOpen && w.ResultRows.Items.Count==3,"back returns to same list");
                 w.Theme.SelectedIndex=1;
                 await Invoke(w.ImportTools);
-                var status=Elements<TextBlock>(w.ToolPanel).Where(t=>AutomationProperties.GetAutomationId(t) is "TransferChrome" or "TransferEdge").ToArray();
-                Require(status.Length==2 && status.All(t=>t.Text=="未接通直导"),"browser status separated from sample actions");
+                var actions=new[]{Control("TransferChrome"),Control("TransferEdge")};
+                Require(actions.All(t=>t.IsVisible && t.Focusable && t.IsEnabled) && Control("Source3").IsVisible,
+                    "personal imports and sample actions are separately accessible");
                 Save("sources");
                 w.Width=430;
                 await Settle();
+                foreach (var action in actions) await Invoke(action);
                 var boundary=Elements<TextBlock>(w.ToolPanel).Single(t=>
                     AutomationProperties.GetAutomationId(t)=="BrowserTransferBoundary");
-                Require(boundary.IsVisible && boundary.ActualHeight>0 && boundary.Text.Contains("不会请求 PIN") &&
-                    status.All(t=>!t.Focusable && boundary.Text.StartsWith(AutomationProperties.GetHelpText(t),StringComparison.Ordinal)
-                        && AutomationProperties.GetHelpText(t).Contains("Windows Hello")) &&
-                    !w.allowWindowsPrompt && w.storage.Current(snapshot),"non-interactive browser rows, Windows verification scope and no vault change");
+                Require(boundary.IsVisible && boundary.ActualHeight>0 && w.personal==null &&
+                    actions.All(t=>t.IsVisible && t.ActualWidth>48) && !w.allowWindowsPrompt && w.storage.Current(snapshot),
+                    "background attempts leave both browser import and demo vault untouched");
                 Save("sources-narrow");
                 w.ClearVault("测试结束");
                 await Settle();

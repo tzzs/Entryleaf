@@ -35,6 +35,10 @@ WebView2 159.0.4402.78。客户端和渲染程序在本次环境的签名检查�
 
 ## 浏览器导入
 
+**2026-12-24 开发构建**　在[窄窗导入页](preview/desktop/window-4d4de474e75c4b4cb5b038d424ac0818/sources-narrow.png)中，Chrome 与 Edge 各有「导入密码…」按钮。非前台请求被拒绝。独立浏览器配置已核对两个密码管理器的导出入口。另以合成 CSV 完成[接收和入库测试](preview/compact-login/browser-236656f8a12b4d8fbb0d89137944fcf5/checks.txt)，未执行真实导出或系统认证。详见[使用与限制](BROWSER-TRANSFER.md)。
+
+### 已发布预览版的历史结果
+
 [当前发布包的窄窗](preview/desktop/window-93be274e861144c586c9f209ee09b98a/sources-narrow.png)在浏览器状态和内置样本之间说明 Windows 验证的用途。两个浏览器状态都不能操作。辅助技术可获取相同提示。厂商资料、未来移交流程与分浏览器验收条件见[浏览器迁移设计](BROWSER-TRANSFER.md)。
 
 导入页的系统级卸载记录识别到 Google Chrome 159.0.8154.113、Microsoft Edge 159.0.4402.78。只读固定安装项的发行商与版本，不扫描个人配置。[Chrome 电脑端文档](https://support.google.com/chrome/answer/13068232?co=GENIE.Platform%3DDesktop&hl=en)和 [Edge 桌面文档](https://support.microsoft.com/en-us/edge/export-passwords-in-microsoft-edge)描述用户启动的导出。[Bitwarden 官方说明](https://bitwarden.com/help/import-from-chrome/)记录了它自己的桌面辅助进程。本轮未确认 Windows 上两款浏览器向 Entryleaf 授权批量移交保存密码的第三方接口。Windows Hello 的本机身份验证不会提供这种授权。GPL 授权也不改变浏览器的数据访问权限。

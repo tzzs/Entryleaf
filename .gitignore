@@ -2,6 +2,10 @@
 /coverage/
 *.csv
 *.kdbx
+*.vault
+personal.lock
+personal-*.tmp
+transfer-*/
 *.log
 .env*
 /bin/

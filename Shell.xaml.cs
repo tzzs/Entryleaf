@@ -54,6 +54,7 @@ public partial class Shell : Window
     readonly IDemoVault vault = new MemoryVault();
     readonly DemoStorage storage;
     readonly bool legacyCheck;
+    readonly bool interactiveSession;
     DemoStorage.State? disk;
     bool busy;
     int sessionEpoch, keyIndex;
@@ -68,7 +69,8 @@ public partial class Shell : Window
     IntPtr hwnd;
     readonly bool standard;
     static readonly string[] Keys = ["Canvas","Panel","Ink","Muted","Accent","Edge","AccentText",
-        "Rail","RailInk","RailMuted","Leaf","LeafInk","Soft","SoftEdge","Avatar"];
+        "Rail","RailInk","RailMuted","Leaf","LeafInk","Soft","SoftEdge","Avatar",
+        "Card","CardHover","AccentSoft","AccentBorder","DangerSoft","DangerBorder"];
     bool compact;
     bool contrastMode;
     bool suggestionsEnabled=true, prioritizeFavorites=true;
@@ -77,7 +79,12 @@ public partial class Shell : Window
         compact=width<748;
         singlePane=width<860;
         bool list=managing && detail==null;
-        RailColumn.Width=new GridLength(compact ? 0 : 196);
+        RailColumn.Width=new GridLength(compact ? 0 : 236);
+        Grid.SetRow(Sheet,compact ? 1 : 0);
+        Grid.SetRowSpan(Sheet,compact ? 1 : 2);
+        Sheet.Margin=compact ? new Thickness(0) : new Thickness(0,10,10,10);
+        Sheet.CornerRadius=new CornerRadius(compact ? 0 : 16);
+        Sheet.BorderThickness=new Thickness(compact ? 0 : 1);
         Grid.SetColumn(Rail,compact ? 1 : 0);
         Grid.SetRowSpan(Rail,compact ? 1 : 2);
         Grid.SetRow(Workspace,compact ? 1 : 0);
@@ -86,30 +93,32 @@ public partial class Shell : Window
         DirectoryHeader.Visibility=Show(list);
         DirectoryFoot.Visibility=Show(list && !browsing && !compact);
         Topline.Visibility=Footline.Visibility=Show(!list);
-        Tools.Margin=compact ? new Thickness(12,12,12,6) : new Thickness(11,22,11,0);
+        Tools.Margin=compact ? new Thickness(14,12,14,6) : new Thickness(16,22,12,0);
         Summary.Visibility=Show(!compact && !list);
         CompactSummary.Visibility=Show(compact && locked && !browsing);
         TemporaryHint.Visibility=Show(locked && !browsing && !compact);
+        RailMotif.Visibility=Show(locked && !browsing && !compact && !contrastMode && !managing);
         Manage.Margin=Restore.Margin=new Thickness(0,4,0,4);
-        Commands.Margin=new Thickness(0,compact ? 4 : 10,0,0);
-        Status.Margin=new Thickness(7,compact ? 4 : 13,5,0);
-        Grid.SetRow(Actions,compact ? 0 : 2);
+        Commands.Margin=new Thickness(0,compact ? 6 : 10,0,0);
+        Status.Margin=new Thickness(4,compact ? 6 : 12,4,0);
+        Grid.SetRow(Actions,compact ? 0 : 3);
         Actions.VerticalAlignment=compact ? VerticalAlignment.Top : VerticalAlignment.Bottom;
         Actions.HorizontalAlignment=compact ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
-        Actions.Width=compact ? (list ? 98 : 178) : double.NaN;
-        Actions.Margin=compact ? new Thickness(0,6,10,0) : new Thickness(12,12,12,14);
-        Workspace.MaxWidth=list ? double.PositiveInfinity : batchReview!=null ? 780 : 462;
-        Workspace.Margin=list ? (compact ? new Thickness(13,10,13,0) : new Thickness(26,18,24,2)) :
-            compact ? new Thickness(17,17,17,14) : new Thickness(32,52,32,26);
-        Form.Margin=new Thickness(0,compact ? 18 : 30,0,0);
+        Actions.Width=compact ? (list ? 116 : 192) : double.NaN;
+        Actions.Margin=compact ? new Thickness(0,8,12,0) : new Thickness(16,0,12,14);
+        Workspace.MaxWidth=list ? double.PositiveInfinity : batchReview!=null ? 780 : 520;
+        Workspace.Margin=list ? (compact ? new Thickness(14,10,14,0) : new Thickness(28,24,28,14)) :
+            compact ? new Thickness(18,16,18,14) : new Thickness(38,32,38,24);
+        Form.Margin=new Thickness(0,compact ? 16 : 26,0,0);
         SiteTabs.Columns=compact ? 3 : 1;
-        SiteNav.Margin=new Thickness(0,compact ? 8 : 12,0,0);
+        SiteNav.Margin=new Thickness(0,compact ? 8 : 14,0,0);
         ArrangeDirectory();
     }
 
     [STAThread]
     public static int Main(string[] args)
     {
+        ProcessHardening.ApplyProcessHardening();
 #if PARTNER_CHECK
         // Compiled only in the separate integration test configuration.
         if (args is ["--partner", "data" or "ui" or "demo"])
@@ -122,7 +131,8 @@ public partial class Shell : Window
         if (args is ["--check-batch" or "--check-batch-data", "create" or "reopen" or "verify", var runId] &&
             Guid.TryParseExact(runId,"N",out var batchId))
             return RunBatchChecks(batchId,args[1],args[0]=="--check-batch-data");
-        if (args is ["--test-import"]) { Import.Test(); return 0; }
+        if (args is ["--test-import"]) { Import.Test(); BrowserImportChecks.Run(); return 0; }
+        if (args is ["--check-browser-import"]) return CheckBrowserImport();
         if (args is ["--check-data" or "--check-quoted-data","create" or "reopen" or "verify",var token] && Guid.TryParseExact(token,"N",out var instance))
         {
             var testApp=new Application {ShutdownMode=ShutdownMode.OnExplicitShutdown};
@@ -164,7 +174,8 @@ public partial class Shell : Window
         storage=new DemoStorage(testId);
         legacyCheck=legacy;
         InitializeComponent();
-        allowWindowsPrompt=interactive && testId==null && !legacy;
+        interactiveSession=interactive && testId==null && !legacy;
+        allowWindowsPrompt=interactiveSession;
         SetupPreferences(testId,interactive);
         ConnectManagement();
         Frame.SizeChanged += (_,e) => {
@@ -190,17 +201,20 @@ public partial class Shell : Window
             hwnd = new WindowInteropHelper(this).Handle;
             HwndSource.FromHwnd(hwnd).AddHook(Message);
             registered = Session.Register(hwnd);
+            if (interactiveSession) ProcessHardening.ProtectWindowFromCapture(hwnd);
             if (legacyCheck) Reload();
-            else ClearVault(Ready ? "只接受指定的演示账号。请勿使用个人导出文件。" : "无法确认本地非提权会话。");
+            else ClearVault(Ready ? "" : "无法确认本地非提权会话。");
         };
         Closed += (_,_) => {
+            ClosePersonal();
             StopDesktopTest();
             sessionEpoch++;
             vault.Lock();
             SystemParameters.StaticPropertyChanged -= OnSettings;
             if (registered) Session.Release(hwnd);
         };
-        Deactivated += (_,_) => HideCards();
+        Deactivated += (_,_) => { HideCards(); personal?.Conceal(); };
+        PersonalEntry.Click += (_,_) => StartPersonal(null);
         Login.GotKeyboardFocus += (_,_) => ShowCards();
         Login.LostKeyboardFocus += (_,_) => HideCards();
         Login.TextChanged += (_,_) => { if (!filling) { Secret.Clear(); ShowCards(); } };
@@ -253,15 +267,20 @@ public partial class Shell : Window
         contrastMode = contrast || Theme.SelectedIndex == 3;
         string[] palette = Theme.SelectedIndex == 3
             ? ["000000","000000","FFFFFF","FFFFFF","FFFF00","FFFFFF","000000",
-               "000000","FFFFFF","FFFFFF","FFFF00","000000","000000","FFFFFF","000000"]
-            : dark ? ["19191A","242425","F3F1ED","C2BFBC","FC9263","545251","201B18",
-                      "111112","F0EFED","C2BFBC","F5F2EE","19191A","382922","373636","2D2C2D"]
-                   : ["FFFFFF","FFFFFF","191818","62615F","B8461D","CECBC9","FFFFFF",
-                      "F8F7F6","1E1D1C","656360","211F1E","FFFFFF","FAF1EC","E9E7E5","EBE9E7"];
+               "000000","FFFFFF","FFFFFF","FFFF00","000000","000000","FFFFFF","000000",
+               "000000","1A1A1A","000000","FFFF00","000000","FFFFFF"]
+            : dark ? ["111413","181C1B","EFF3F1","8E9B96","3DD1AE","36403D","0B1A16",
+                      "212725","E6ECEA","8E9B96","3DD1AE","0B1A16","1A2E29","262D2B","232927",
+                      "1E2322","262C2A","162C27","28574B","2B1718","5C2A2C"]
+                   : ["F3F2EE","FFFFFF","141817","5E6663","0D6E59","D1D0C7","FFFFFF",
+                      "EBEAE4","1A201E","5E6663","141F1C","F7F9F8","E6F2EE","E4E3DC","F0F2F0",
+                      "F8F8F5","F0EFEA","E3F2ED","A7D3C7","FDF2F2","F5C6C6"];
         Brush[] system = [SystemColors.WindowBrush,SystemColors.WindowBrush,SystemColors.WindowTextBrush,
             SystemColors.WindowTextBrush,SystemColors.HighlightBrush,SystemColors.WindowTextBrush,SystemColors.HighlightTextBrush,
             SystemColors.WindowBrush,SystemColors.WindowTextBrush,SystemColors.WindowTextBrush,SystemColors.HighlightBrush,
-            SystemColors.HighlightTextBrush,SystemColors.WindowBrush,SystemColors.WindowTextBrush,SystemColors.WindowBrush];
+            SystemColors.HighlightTextBrush,SystemColors.WindowBrush,SystemColors.WindowTextBrush,SystemColors.WindowBrush,
+            SystemColors.WindowBrush,SystemColors.WindowBrush,SystemColors.WindowBrush,SystemColors.HighlightBrush,
+            SystemColors.WindowBrush,SystemColors.WindowTextBrush];
         for (int i=0;i<Keys.Length;i++)
             Resources[Keys[i]] = contrast ? system[i] : new BrushConverter().ConvertFromString("#"+palette[i])!;
         // .NET 10 exposes ThemeMode in XAML. Only the runtime switch is experimental.
@@ -271,11 +290,11 @@ public partial class Shell : Window
         if (ThemeMode!=mode) ThemeMode=mode;
 #pragma warning restore WPF0001
         Resources["Star"]=contrastMode ? Resources["Accent"] :
-            new BrushConverter().ConvertFromString(dark ? "#FF9364" : "#C15325")!;
+            new BrushConverter().ConvertFromString(dark ? "#F59E0B" : "#D97706")!;
         Resources["Danger"]=contrast ? SystemColors.HighlightBrush :
-            new BrushConverter().ConvertFromString(dark ? "#FFB5AC" : "#AB392F")!;
+            new BrushConverter().ConvertFromString(dark ? "#F87171" : "#C53030")!;
         Resources["DangerText"]=contrast ? SystemColors.HighlightTextBrush :
-            new BrushConverter().ConvertFromString(dark ? "#46140F" : "#FFFFFF")!;
+            new BrushConverter().ConvertFromString(dark ? "#2A0B0B" : "#FFFFFF")!;
         ArrangeShell(Frame.ActualWidth > 0 ? Frame.ActualWidth : Width);
         if (managing && detail==null) RenderResults();
         if (Login.IsKeyboardFocused && Cards.Children.Count > 0) ShowCards();

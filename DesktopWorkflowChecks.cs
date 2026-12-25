@@ -75,8 +75,11 @@ public partial class Shell
             foreach(var browser in Enum.GetValues<Product>())
             {
                 var status=WindowsBrowserSources.Inspect(browser);
-                Require(!status.CanTransfer,"installation is not authorization");
-                Note($"{browser} | {status.State} | {status.Version} | no direct transfer");
+                var settings=WindowsBrowserSources.SettingsPage(browser);
+                string target=browser==Product.Chrome ? "chrome://password-manager/settings" : "edge://settings/autofill/passwords";
+                Require(settings==null || (!settings.UseShellExecute && Path.IsPathFullyQualified(settings.FileName) &&
+                    settings.ArgumentList.SequenceEqual([target])),"only a fixed browser settings page can open");
+                Note($"{browser} | {status.State} | {status.Version} | launcher found={settings!=null}");
             }
             foreach (int theme in new[]{1,2,3})
             {
@@ -157,11 +160,11 @@ public partial class Shell
                             {
                                 foreach(var id in new[]{"TransferChrome","TransferEdge"})
                                 {
-                                    var item=Elements<TextBlock>(view.ToolPanel).Single(t=>AutomationProperties.GetAutomationId(t)==id);
-                                    Require(item.Text=="未接通直导" && item.ActualWidth>0 &&
-                                        AutomationProperties.GetName(item).Contains("未接通"),"source status");
-                                    Require(AutomationProperties.GetHelpText(item).Contains("Windows Hello") &&
-                                        item.Parent is DockPanel && !item.Focusable, "read-only browser information");
+                                    var item=Elements<Button>(view.ToolPanel).Single(t=>AutomationProperties.GetAutomationId(t)==id);
+                                    Require(item.ActualWidth>48 && item.ActualHeight>=30 && item.Focusable,
+                                        "keyboard-accessible import action");
+                                    Require(AutomationProperties.GetName(item).Contains(id[8..]) &&
+                                        AutomationProperties.GetHelpText(item).Contains("导出"), "source-specific export guidance");
                                 }
                             }
                             else

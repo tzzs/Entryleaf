@@ -42,8 +42,8 @@ public partial class Shell
         Access.Content=exists ? "解锁演示库" : "创建演示库";
         SyncSite(persistent,reviewing || deciding);
         if (managing) SyncManager();
-        else if (locked && !recovery) Heading.Text=exists ? "解锁演示库" : "新建演示库";
-        GateMessage.Text=locked ? Status.Text : "";
+        else if (locked && !recovery) Heading.Text="本机密码库";
+        GateMessage.Text=locked ? (Status.Text + " " + cleanupWarning).Trim() : "";
         Recover.Visibility=Show(locked && !exists && storage.HasBackup);
         Choose.Visibility=Show(!persistent && !reviewing);
         BrowserActions.Visibility=Show(persistent && !reviewing);

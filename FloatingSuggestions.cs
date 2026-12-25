@@ -146,52 +146,69 @@ public partial class Shell
 
     sealed class SuggestionRow : DockPanel
     {
-        readonly Path returnGlyph = Glyph("ReturnGlyph", 13, 6, 0);
-        readonly StackPanel hint = new()
+        readonly Path returnGlyph = Glyph("ReturnGlyph", 12, 5, 0, "Accent");
+        readonly Border pill = new()
         {
-            Orientation = Orientation.Horizontal,
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(7, 2, 7, 2),
+            BorderThickness = new Thickness(1),
             VerticalAlignment = VerticalAlignment.Center
+        };
+        readonly Border badge = new()
+        {
+            Width = 24, Height = 24, CornerRadius = new CornerRadius(7),
+            Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center
         };
 
         public SuggestionRow(string masked, bool pinned)
         {
             IsHitTestVisible = false;
-            hint.Children.Add(new TextBlock { Text = "填入", FontSize = 13 });
+            var hint = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var fillText = new TextBlock { Text = "填入", FontSize = 11.5, FontWeight = FontWeights.SemiBold };
+            fillText.SetResourceReference(TextBlock.ForegroundProperty, "Accent");
+            hint.Children.Add(fillText);
             hint.Children.Add(returnGlyph);
-            SetDock(hint, Dock.Right);
-            Children.Add(hint);
-            var user = Glyph("UserGlyph", 15, 0, 11);
-            SetDock(user, Dock.Left);
-            Children.Add(user);
-            var identity = new StackPanel { Orientation = Orientation.Horizontal,
-                VerticalAlignment = VerticalAlignment.Center };
-            identity.Children.Add(new TextBlock { Text = masked, FontFamily = new FontFamily("Consolas"),
-                FontWeight = FontWeights.SemiBold, FontSize = 14 });
+            pill.Child = hint;
+            pill.SetResourceReference(Border.BackgroundProperty, "Panel");
+            pill.SetResourceReference(Border.BorderBrushProperty, "AccentBorder");
+            SetDock(pill, Dock.Right);
+            Children.Add(pill);
+
+            badge.SetResourceReference(Border.BackgroundProperty, "Avatar");
+            badge.Child = Glyph("UserGlyph", 13, 0, 0, "Muted");
+            SetDock(badge, Dock.Left);
+            Children.Add(badge);
+
+            var identity = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            identity.Children.Add(new TextBlock {
+                Text = masked, FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+                FontWeight = FontWeights.SemiBold, FontSize = 13.5, VerticalAlignment = VerticalAlignment.Center
+            });
             if (pinned)
             {
-                var star = new TextBlock { Text = "\u2605", Margin = new Thickness(8,0,0,0), FontSize = 12 };
+                var star = new TextBlock { Text = "\u2605", Margin = new Thickness(7, 0, 0, 0), FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
                 star.SetResourceReference(TextBlock.ForegroundProperty, "Star");
                 identity.Children.Add(star);
             }
             Children.Add(identity);
         }
 
-        static Path Glyph(string resource, int size, int left, int right)
+        static Path Glyph(string resource, int size, int left, int right, string stroke)
         {
-            var path = new Path { Width = size, Height = size, Margin = new Thickness(left,0,right,0),
-                Stretch = Stretch.Uniform, VerticalAlignment = VerticalAlignment.Center, StrokeThickness = 1.35,
-                StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round };
+            var path = new Path { Width = size, Height = size, Margin = new Thickness(left, 0, right, 0),
+                Stretch = Stretch.Uniform, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
+                StrokeThickness = 1.45, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round };
             path.SetResourceReference(Path.DataProperty, resource);
-            path.SetResourceReference(Shape.StrokeProperty, "Ink");
+            path.SetResourceReference(Shape.StrokeProperty, stroke);
             return path;
         }
 
         public void Display(Button owner, bool active, bool keyboardSelected = false)
         {
-            returnGlyph.Visibility = keyboardSelected ? Visibility.Visible : Visibility.Hidden;
-            hint.Visibility = active ? Visibility.Visible : Visibility.Hidden;
+            returnGlyph.Visibility = keyboardSelected ? Visibility.Visible : Visibility.Collapsed;
+            pill.Visibility = active ? Visibility.Visible : Visibility.Hidden;
             owner.SetResourceReference(Button.BackgroundProperty, active ? "Soft" : "Panel");
-            if (active) owner.SetResourceReference(Button.BorderBrushProperty, "Accent");
+            if (active) owner.SetResourceReference(Button.BorderBrushProperty, "AccentBorder");
             else owner.BorderBrush = Brushes.Transparent;
         }
     }
@@ -202,9 +219,10 @@ public partial class Shell
         string label = DemoSites.Title(DemoSites.FromOrigin(item.Origin));
         var row = new SuggestionRow(masked, pinned);
         var card = new Button {
-            Content = row, Focusable = false, IsTabStop = false, Height = 32, MinHeight = 32,
+            Content = row, Focusable = false, IsTabStop = false, Height = 36, MinHeight = 36,
             Cursor = Cursors.Hand, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Padding = new Thickness(10,0,12,0), BorderThickness = new Thickness(3,0,0,0)
+            Padding = new Thickness(9, 0, 10, 0), Margin = new Thickness(0, 1, 0, 1),
+            BorderThickness = new Thickness(1)
         };
         card.SetResourceReference(ForegroundProperty, "Ink");
         row.Display(card, position == 1);

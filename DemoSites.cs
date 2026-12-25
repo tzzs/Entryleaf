@@ -89,9 +89,9 @@ public partial class Shell
         Footline.Margin=new Thickness(0,showPages || batch || managing ? 15 : 30,0,0);
         BatchPanel.Visibility=Show(batch);
         Heading.Text=locked ? "本地演示库" : batch ? "导入预览" : DemoSites.Title(site);
-        Domain.Text=locked ? "KDBX 4.1" : batch ? $"{batchReview!.Source}  ·  {batchReview.Items.Length} 条记录" :
+        Domain.Text=locked ? "Entryleaf" : batch ? $"{batchReview!.Source}  ·  {batchReview.Items.Length} 条记录" :
             DemoSites.Origin(site)["https://".Length..];
-        Footer.Text=locked ? "仅限合成数据，关闭应用后需重新解锁" :
+        Footer.Text=locked ? "个人密码与演示账号分开保存" :
             batch ? "仅导入合成数据，确认后写入本地演示库" : "仅填入演示窗口，不会自动提交";
         AutomationProperties.SetName(Login,DemoSites.Title(site)+" 账号");
         RefreshSuggestionHelp();
@@ -105,18 +105,23 @@ public partial class Shell
                 bool here=site==page;
                 b.HorizontalContentAlignment=HorizontalAlignment.Stretch;
                 var row=new DockPanel {Margin=new Thickness(6,0,6,0)};
-                var icon=new System.Windows.Shapes.Path {Width=15,Height=15,Stretch=Stretch.Uniform,
-                    Data=DemoSites.Icon(page),Margin=new Thickness(0,0,8,0)};
-                icon.SetResourceReference(System.Windows.Shapes.Shape.FillProperty,here ? "LeafInk" : "RailInk");
+                var icon=new System.Windows.Shapes.Path {Width=14,Height=14,Stretch=Stretch.Uniform,
+                    Data=DemoSites.Icon(page),Margin=new Thickness(0,0,9,0)};
+                icon.SetResourceReference(System.Windows.Shapes.Shape.FillProperty,here ? "Accent" : "Muted");
                 row.Children.Add(icon);
-                var counter=new TextBlock {Text=count.ToString(),VerticalAlignment=VerticalAlignment.Center};
-                DockPanel.SetDock(counter,Dock.Right);
-                row.Children.Add(counter);
+                var countPill=new Border { CornerRadius=new CornerRadius(7), Padding=new Thickness(7,1,7,1), VerticalAlignment=VerticalAlignment.Center };
+                countPill.SetResourceReference(Border.BackgroundProperty,here ? "Soft" : "Rail");
+                var counter=new TextBlock {Text=count.ToString(),FontSize=11.5,FontWeight=FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center};
+                counter.SetResourceReference(TextBlock.ForegroundProperty,here ? "Accent" : "Muted");
+                countPill.Child=counter;
+                DockPanel.SetDock(countPill,Dock.Right);
+                row.Children.Add(countPill);
                 row.Children.Add(new TextBlock {Text=page.ToString(),VerticalAlignment=VerticalAlignment.Center});
                 b.Content=row;
                 AutomationProperties.SetName(b,$"{page} 演示网站，{count} 个账号"+(here ? "，当前页" : ""));
-                b.SetResourceReference(BackgroundProperty,here ? "Leaf" : "Rail");
-                b.SetResourceReference(ForegroundProperty,here ? "LeafInk" : "RailInk");
+                b.SetResourceReference(BackgroundProperty,here ? "Panel" : "Canvas");
+                b.SetResourceReference(BorderBrushProperty,here ? "SoftEdge" : "Canvas");
+                b.SetResourceReference(ForegroundProperty,here ? "Ink" : "RailInk");
                 b.FontWeight=here ? FontWeights.SemiBold : FontWeights.Normal;
             }
         }
@@ -128,23 +133,28 @@ public partial class Shell
             "仅在同一网站内去重。不同网站的同名账号会分别保存。";
         if (review.ThenEdge) BatchHint.Text += " 本批确认后将预览 Edge 样本，取消会结束两批预览。";
         RefreshReviewActions();
-        foreach (var row in review.Items) BatchRows.Children.Add(PreviewLine(row));
+        for (int i = 0; i < review.Items.Length; i++) BatchRows.Children.Add(PreviewLine(review.Items[i], i == review.Items.Length - 1));
     }
 
-    Border PreviewLine(PreviewItem row)
+    Border PreviewLine(PreviewItem row, bool last = false)
     {
         var site=DemoSites.FromOrigin(row.Item.Origin);
         var name=DemoSites.Mask(row.Item);
         string result=row.Changed ? "密码冲突" : row.Skip ? "跳过重复" : "新增";
-        var line=new Grid { MinHeight=49 };
-        line.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(25)});
-        line.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(0.77,GridUnitType.Star)});
+        var line=new Grid { MinHeight=52 };
+        line.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(42)});
+        line.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(0.75,GridUnitType.Star)});
         line.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(1,GridUnitType.Star)});
-        line.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(163)});
-        var icon=new System.Windows.Shapes.Path {Width=19, Height=19, Stretch=Stretch.Uniform,
-            HorizontalAlignment=HorizontalAlignment.Left, Data=DemoSites.Icon(site)};
+        line.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(172)});
+        var tile=new Border { Width=30, Height=30, CornerRadius=new CornerRadius(8), BorderThickness=new Thickness(1),
+            HorizontalAlignment=HorizontalAlignment.Left, VerticalAlignment=VerticalAlignment.Center };
+        tile.SetResourceReference(Border.BackgroundProperty,"Panel");
+        tile.SetResourceReference(Border.BorderBrushProperty,"SoftEdge");
+        var icon=new System.Windows.Shapes.Path {Width=15, Height=15, Stretch=Stretch.Uniform,
+            HorizontalAlignment=HorizontalAlignment.Center, VerticalAlignment=VerticalAlignment.Center, Data=DemoSites.Icon(site)};
         icon.SetResourceReference(System.Windows.Shapes.Shape.FillProperty,"Accent");
-        line.Children.Add(icon);
+        tile.Child=icon;
+        line.Children.Add(tile);
         TextBlock Label(int column,string label,string brush)
         {
             var t=new TextBlock {Text=label,VerticalAlignment=VerticalAlignment.Center};
@@ -154,18 +164,20 @@ public partial class Shell
             return t;
         }
         Label(1,site.ToString(),"Ink").FontWeight=FontWeights.SemiBold;
-        Label(2,name,"Muted").FontSize=13;
+        var maskLabel=Label(2,name,"Muted");
+        maskLabel.FontFamily=new FontFamily("Cascadia Mono, Consolas");
+        maskLabel.FontSize=13;
         if (row.Changed)
         {
             var choices=ConflictChoices(row);
             Grid.SetColumn(choices,3);
             line.Children.Add(choices);
-            line.RowDefinitions.Add(new RowDefinition {Height=new GridLength(1,GridUnitType.Star),MinHeight=32});
+            line.RowDefinitions.Add(new RowDefinition {Height=new GridLength(1,GridUnitType.Star),MinHeight=36});
             line.RowDefinitions.Add(new RowDefinition {Height=GridLength.Auto});
             line.SizeChanged+=(_,e)=>{
                 if (!e.WidthChanged) return;
-                bool stacked=e.NewSize.Width<404;
-                line.ColumnDefinitions[3].Width=new GridLength(stacked ? 0 : 163);
+                bool stacked=e.NewSize.Width<414;
+                line.ColumnDefinitions[3].Width=new GridLength(stacked ? 0 : 172);
                 Grid.SetColumn(choices,stacked ? 1 : 3);
                 Grid.SetColumnSpan(choices,stacked ? 2 : 1);
                 Grid.SetRow(choices,stacked ? 1 : 0);
@@ -174,12 +186,19 @@ public partial class Shell
         }
         else
         {
-            line.ColumnDefinitions[3].Width=new GridLength(82);
-            var tag=Label(3,result,row.Skip ? "Muted" : "Accent");
-            tag.HorizontalAlignment=HorizontalAlignment.Right;
-            tag.FontWeight=row.Skip ? FontWeights.Normal : FontWeights.SemiBold;
+            line.ColumnDefinitions[3].Width=new GridLength(90);
+            var pill=new Border { CornerRadius=new CornerRadius(7), Padding=new Thickness(9,3,9,3),
+                HorizontalAlignment=HorizontalAlignment.Right, VerticalAlignment=VerticalAlignment.Center,
+                BorderThickness=new Thickness(1) };
+            pill.SetResourceReference(Border.BackgroundProperty,row.Skip ? "Panel" : "AccentSoft");
+            pill.SetResourceReference(Border.BorderBrushProperty,row.Skip ? "SoftEdge" : "AccentBorder");
+            var tag=new TextBlock { Text=result, FontSize=12, FontWeight=row.Skip ? FontWeights.Normal : FontWeights.SemiBold };
+            tag.SetResourceReference(TextBlock.ForegroundProperty,row.Skip ? "Muted" : "Accent");
+            pill.Child=tag;
+            Grid.SetColumn(pill,3);
+            line.Children.Add(pill);
         }
-        var border=new Border {Child=line, BorderThickness=new Thickness(0,0,0,1)};
+        var border=new Border {Child=line, BorderThickness=new Thickness(0,0,0,last ? 0 : 1)};
         border.SetResourceReference(BorderBrushProperty,"SoftEdge");
         AutomationProperties.SetName(border,$"{site}，{name}，{result}");
         return border;

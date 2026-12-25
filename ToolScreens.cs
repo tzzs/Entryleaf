@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
@@ -16,6 +16,7 @@ public partial class Shell
 
     void CloseTools()
     {
+        ClosePersonal();
         StopDesktopTest();
         if (!ToolsOpen) return;
         ToolPanel.Visibility = Visibility.Collapsed;
@@ -44,6 +45,7 @@ public partial class Shell
             else if (page == "add" && browsing) ShowExampleAdd(body);
             else if (disk == null || locked)
             {
+                if (page == "import") BrowserAvailability(body, browser => StartPersonal(browser));
                 AddToolRow(body, "需要本地演示库", "退出目录预览后，创建或解锁演示库。预览账号不会写入密码库。",
                     ToolAction("返回入口", "LeaveExamples", () => {
                         CloseTools();
@@ -61,15 +63,21 @@ public partial class Shell
         toolReturnFocus = Keyboard.FocusedElement as UIElement;
         HideCards();
 
-        var body = new StackPanel { MaxWidth = 704, Margin = new Thickness(22, 20, 22, 28) };
-        var back = ToolAction("←   返回", "CloseTools", CloseTools);
+        var body = new StackPanel { MaxWidth = 720, Margin = compact ? new Thickness(16, 16, 16, 24) : new Thickness(28, 24, 28, 32) };
+        var back = ToolAction(personal == null ? "←  返回" : "←  锁定并返回", "CloseTools", CloseTools);
         back.HorizontalAlignment = HorizontalAlignment.Left;
-        back.BorderThickness = new Thickness(0);
-        back.Padding = new Thickness(0, 2, 8, 2);
+        back.BorderThickness = new Thickness(1);
+        back.Padding = new Thickness(12, 5, 14, 5);
+        back.MinHeight = 32;
+        back.FontSize = 13;
+        back.SetResourceReference(BackgroundProperty, "Card");
+        back.SetResourceReference(BorderBrushProperty, "SoftEdge");
         AutomationProperties.SetAcceleratorKey(back, "Esc");
         body.Children.Add(back);
-        var header = ToolText(title, 22, true);
-        header.Margin = new Thickness(0, 13, 0, 5);
+        var header = ToolText(title, 26, true);
+        header.FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI, Microsoft YaHei UI");
+        header.FontWeight = FontWeights.Bold;
+        header.Margin = new Thickness(0, 14, 0, 4);
         body.Children.Add(header);
 
         populate(body);
@@ -87,8 +95,12 @@ public partial class Shell
         };
         ToolPanel.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         ToolPanel.VerticalContentAlignment = VerticalAlignment.Stretch;
-        // The Fluent ScrollViewer template does not paint its background in all themes.
-        var pageSurface = new Border { Child = scroll };
+        // Elevated sheet inside Canvas, keeping ToolPanel.Content as an opaque Border.
+        var sheet = new Border { Child = scroll, ClipToBounds = true,
+            CornerRadius = new CornerRadius(compact ? 0 : 16), BorderThickness = new Thickness(compact ? 0 : 1) };
+        sheet.SetResourceReference(Border.BackgroundProperty, "Panel");
+        sheet.SetResourceReference(Border.BorderBrushProperty, "SoftEdge");
+        var pageSurface = new Border { Child = sheet, Padding = new Thickness(compact ? 0 : 10) };
         pageSurface.SetResourceReference(Border.BackgroundProperty, "Canvas");
         ToolPanel.Content = pageSurface;
         AutomationProperties.SetName(ToolPanel, title);
@@ -98,7 +110,7 @@ public partial class Shell
         if (IsActive && Session.Foreground(this)) back.Focus();
     }
 
-    static TextBlock ToolText(string text, int size = 14, bool strong = false, string tone = "Ink")
+    static TextBlock ToolText(string text, double size = 14, bool strong = false, string tone = "Ink")
     {
         var line = new TextBlock {
             Text = text, FontSize = size, TextWrapping = TextWrapping.Wrap,
@@ -113,7 +125,11 @@ public partial class Shell
     {
         var button = new Button { Content = text, MinHeight = 34, Padding = new Thickness(14, 5, 14, 5) };
         if (primary) button.SetResourceReference(StyleProperty, "Primary");
-        else button.SetResourceReference(BorderBrushProperty, "Edge");
+        else
+        {
+            button.SetResourceReference(BackgroundProperty, "Panel");
+            button.SetResourceReference(BorderBrushProperty, "Edge");
+        }
         AutomationProperties.SetName(button, text);
         AutomationProperties.SetAutomationId(button, id);
         button.Click += (_, _) => {
@@ -125,9 +141,22 @@ public partial class Shell
 
     static void ToolHeading(Panel body, string text)
     {
-        var h = ToolText(text, 16, true);
-        h.Margin = new Thickness(0, 24, 0, 6);
+        var h = ToolText(text, 12.5, true, "Muted");
+        h.Margin = new Thickness(4, 22, 0, 8);
         body.Children.Add(h);
+    }
+
+    static Border ToolBanner(string text, string tone = "Ink", string bg = "Soft", string border = "AccentBorder")
+    {
+        var note = ToolText(text, 13, false, tone);
+        note.LineHeight = 19;
+        var banner = new Border {
+            CornerRadius = new CornerRadius(12), Child = note, BorderThickness = new Thickness(1),
+            Margin = new Thickness(0, 12, 0, 4), Padding = new Thickness(14, 11, 14, 11)
+        };
+        banner.SetResourceReference(Border.BackgroundProperty, bg);
+        banner.SetResourceReference(Border.BorderBrushProperty, border);
+        return banner;
     }
 
     static void AddToolRow(Panel body, string title, string hint, FrameworkElement action)
@@ -138,52 +167,99 @@ public partial class Shell
         DockPanel.SetDock(action, Dock.Right);
         line.Children.Add(action);
         var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        labels.Children.Add(ToolText(title));
+        var titleBlock = ToolText(title, 14, true);
+        titleBlock.FontWeight = FontWeights.Medium;
+        labels.Children.Add(titleBlock);
         if (hint.Length > 0)
         {
-            var help = ToolText(hint, 13, false, "Muted");
-            help.Margin = new Thickness(0, 4, 0, 0);
+            var help = ToolText(hint, 12.5, false, "Muted");
+            help.Margin = new Thickness(0, 3, 0, 0);
+            help.LineHeight = 18;
             labels.Children.Add(help);
         }
         line.Children.Add(labels);
-        var box = new Border {
-            Child = line, BorderThickness = new Thickness(0, 0, 0, 1),
-            Padding = new Thickness(0, 13, 0, 13)
-        };
-        box.SetResourceReference(BorderBrushProperty, "SoftEdge");
-        body.Children.Add(box);
+
+        StackPanel group;
+        if (body.Children.Count > 0 && body.Children[^1] is Border { Tag: "ToolCard", Child: StackPanel existing })
+        {
+            group = existing;
+            var divider = new Border { Height = 1, Margin = new Thickness(16, 0, 16, 0) };
+            divider.SetResourceReference(Border.BackgroundProperty, "SoftEdge");
+            group.Children.Add(divider);
+        }
+        else
+        {
+            group = new StackPanel();
+            var card = new Border {
+                Tag = "ToolCard", Child = group, CornerRadius = new CornerRadius(13),
+                BorderThickness = new Thickness(1), Margin = new Thickness(0, 4, 0, 4)
+            };
+            card.SetResourceReference(Border.BackgroundProperty, "Card");
+            card.SetResourceReference(Border.BorderBrushProperty, "SoftEdge");
+            body.Children.Add(card);
+        }
+        var rowBox = new Border { Child = line, Padding = new Thickness(16, 13, 16, 13) };
+        group.Children.Add(rowBox);
     }
 
-    // Tiny previews are drawings only, with no connection to accounts or search results.
+    // Miniature Entryleaf architecture previews (Warm Alabaster / Obsidian Slate / Split System).
     static Viewbox ThemeSketch(int mode)
     {
-        var panel = new Canvas { Width = 192, Height = 86 };
-        void Block(int x, int y, int w, int h, byte color)
+        static SolidColorBrush Paint(string hex) => new((Color)ColorConverter.ConvertFromString(hex));
+        var panel = new Canvas { Width = 192, Height = 92, ClipToBounds = true };
+        void Rect(double x, double y, double w, double h, double r, string hex)
         {
-            var mark = new Border {
-                Width = w, Height = h, Background = new SolidColorBrush(Color.FromRgb(color, color, color))
-            };
+            var mark = new Border { Width = w, Height = h, CornerRadius = new CornerRadius(r), Background = Paint(hex) };
             Canvas.SetLeft(mark, x);
             Canvas.SetTop(mark, y);
             panel.Children.Add(mark);
         }
-        bool dark = mode == 2;
-        Block(0, 0, 192, 86, dark ? (byte)28 : (byte)255);
-        if (mode == 0) Block(96, 0, 96, 86, 28);
-        Block(0, 0, 44, 86, dark ? (byte)18 : (byte)242);
-        Block(7, 8, 29, 5, dark ? (byte)216 : (byte)62);
-        Block(53, 8, 37, 5, dark ? (byte)216 : (byte)62);
-        Block(161, 7, 22, 8, mode == 1 ? (byte)62 : (byte)216);
-        for (int i = 0; i < 5; i++)
+        void DrawHalf(bool dark, double clipX, double clipW)
         {
-            int y = 25 + i * 12;
-            byte ink = dark ? (byte)135 : (byte)185;
-            Block(7, y, 21, 3, ink);
-            Block(53, y - 1, 5, 5, ink);
-            Block(64, y, 24, 3, ink);
-            Block(133, y, 25, 3, mode == 1 ? (byte)185 : (byte)135);
+            var host = new Canvas { Width = 192, Height = 92, Clip = new RectangleGeometry(new System.Windows.Rect(clipX, 0, clipW, 92)) };
+            void R(double x, double y, double w, double h, double r, string hex)
+            {
+                var m = new Border { Width = w, Height = h, CornerRadius = new CornerRadius(r), Background = Paint(hex) };
+                Canvas.SetLeft(m, x); Canvas.SetTop(m, y); host.Children.Add(m);
+            }
+            string bg = dark ? "#111413" : "#F3F2EE";
+            string sheet = dark ? "#181C1B" : "#FFFFFF";
+            string accent = dark ? "#3DD1AE" : "#0D6E59";
+            string soft = dark ? "#1A2E29" : "#E6F2EE";
+            string ink = dark ? "#DCE5E1" : "#1D2422";
+            string muted = dark ? "#4A5652" : "#C9C8BF";
+            string cta = dark ? "#3DD1AE" : "#141F1C";
+            R(0, 0, 192, 92, 8, bg);
+            // Left rail brand + nav pills
+            R(9, 10, 9, 9, 3, accent);
+            R(21, 12.5, 19, 4, 2, ink);
+            R(9, 26, 33, 9, 3, sheet);
+            R(11, 28, 2, 5, 1, accent);
+            R(16, 29.5, 16, 2.5, 1, ink);
+            R(16, 40, 18, 2.5, 1, muted);
+            R(16, 49, 14, 2.5, 1, muted);
+            // Right elevated sheet
+            R(49, 7, 136, 78, 8, sheet);
+            R(59, 15, 34, 5, 2.5, ink);
+            R(154, 13.5, 22, 8, 4, cta);
+            // Search bar
+            R(59, 26, 117, 10, 4, bg);
+            // Active selected row + 2 quiet rows
+            R(59, 41, 117, 14, 4.5, soft);
+            R(61, 44, 2, 8, 1, accent);
+            R(67, 44.5, 7, 7, 2.5, sheet);
+            R(78, 46, 34, 3, 1.5, ink);
+            R(140, 46.5, 22, 2.5, 1.2, muted);
+            R(67, 61, 7, 7, 2.5, bg);
+            R(78, 63, 30, 3, 1.5, muted);
+            R(140, 63.5, 22, 2.5, 1.2, muted);
+            R(67, 73, 7, 7, 2.5, bg);
+            R(78, 75, 26, 3, 1.5, muted);
+            panel.Children.Add(host);
         }
-        return new Viewbox { Child = panel, Stretch = Stretch.Uniform, MaxHeight = 86, IsHitTestVisible = false };
+        if (mode == 0) { DrawHalf(false, 0, 96); DrawHalf(true, 96, 96); Rect(95.5, 0, 1, 92, 0, "#3A4440"); }
+        else DrawHalf(mode == 2, 0, 192);
+        return new Viewbox { Child = panel, Stretch = Stretch.Uniform, MaxHeight = 92, IsHitTestVisible = false };
     }
 
     void ShowAppearance(Panel body)
@@ -282,7 +358,7 @@ public partial class Shell
     void ShowSources(Panel body)
     {
         var guard = GuardTools();
-        BrowserAvailability(body);
+        BrowserAvailability(body, browser => StartPersonal(browser));
         ToolHeading(body, "内置合成数据");
         foreach (var (title,mode,hint) in new[] {
             ("Chrome 样本",1,"6 个账号  ·  3 个网站"),
@@ -310,11 +386,7 @@ public partial class Shell
             AddToolRow(body, browser == "Edge" ? "Microsoft Edge" : "Google Chrome",
                 $"{prefix}.demo.csv  ·  {prefix}.batch.csv", pick);
         }
-        var note = ToolText("以上入口仅接受指定的项目样本。请勿选择个人文件。", 13);
-        var banner = new Border { CornerRadius = new CornerRadius(6), Child = note,
-            Margin = new Thickness(0, 14, 0, 0), Padding = new Thickness(12, 11, 12, 11) };
-        banner.SetResourceReference(Border.BackgroundProperty, "Soft");
-        body.Children.Add(banner);
+        body.Children.Add(ToolBanner("样本文件只写入演示库。个人密码请使用上方的「从浏览器导入密码」。"));
     }
 
     void ShowBackup(Panel body)

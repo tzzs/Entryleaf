@@ -1,0 +1,393 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Product = Entryleaf.WindowsBrowserSources.Product;
+
+namespace Entryleaf;
+
+public partial class Shell
+{
+    // No command-line paths. All test exports, passwords and destinations are synthetic.
+    static int CheckBrowserImport()
+    {
+        var id = Guid.NewGuid();
+        string root = Path.Combine(AppContext.BaseDirectory, $"flow-{id:N}");
+        if (Path.Exists(root)) return 2;
+        Directory.CreateDirectory(root);
+        DemoStorage.CheckLocal(root);
+        string report = LoginPreviewDirectory("browser-" + id.ToString("N"));
+        using var log = new StreamWriter(File.Open(Path.Combine(report, "checks.txt"), FileMode.CreateNew, FileAccess.Write, FileShare.Read)) { AutoFlush = true };
+        Console.WriteLine(report);
+        void Note(string text) { Console.WriteLine(text); log.WriteLine(text); }
+        void Require(bool test, string label)
+        {
+            if (!test) throw new InvalidOperationException(label);
+            Note("PASS | " + label);
+        }
+        string phase = "vault";
+        const string chrome = "name,url,username,password,note\r\n" +
+            "Garden,https://garden.example/login,synthetic-iris,\"SYNTHETIC-a,1\",\"两行\r\n备注\"\r\n" +
+            "Atlas,https://atlas.example,synthetic-iris,SYNTHETIC-atlas,\r\n";
+        const string edge = "name,url,username,password\n" +
+            "Garden,https://GARDEN.example:443/,synthetic-iris,SYNTHETIC-new\n" +
+            "Atlas,https://atlas.example/,synthetic-iris,SYNTHETIC-atlas\n" +
+            "Garden,https://garden.example/,synthetic-fern,SYNTHETIC-fern";
+        void WriteFixture(string path, string csv)
+        {
+            using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            file.Write(Encoding.UTF8.GetBytes(csv));
+        }
+        string selected = Path.Combine(root, "selected.csv");
+        try
+        {
+            Require(ProcessHardening.HeapDumpsDisabled, "WER heap crash dumps disabled");
+            Require(ProcessHardening.ImageLoadHardened, "remote and non-system DLL image loads hardened");
+            Require(ProcessHardening.ProcessDaclRestricted && ProcessHardening.ExternalVmReadBlocked(),
+                "process DACL blocks same-user PROCESS_VM_READ");
+            PersonalVaultChecks.Run(Path.Combine(root, "checks"));
+            Note("PASS | DPAPI, passphrase, encrypted read-back, on-demand memory sealing, ACLs, tamper rejection, stale revisions, concurrent saves and limits");
+            phase = "file handoff";
+            WriteFixture(selected, edge);
+            using (var receipt = new BrowserTransfer(root, Product.Chrome, 0))
+            {
+                Require(ProcessHardening.IsDirectoryHardened(Path.GetDirectoryName(receipt.Destination)!),
+                    "transfer directory NTFS ACL restricted");
+                Require(receipt.TryReceive(0) == null, "an unrelated CSV is ignored");
+                using (var writer = new FileStream(receipt.Destination, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    writer.Write(Encoding.UTF8.GetBytes(chrome));
+                    writer.Flush();
+                    Require(receipt.TryReceive(100) == null && receipt.TryReceive(1200) == null, "exclusive writer blocks handoff");
+                }
+                var result = receipt.TryReceive(1300) ?? receipt.TryReceive(2100);
+                Require(result != null && result.SequenceEqual(Encoding.UTF8.GetBytes(chrome)) &&
+                    !File.Exists(receipt.Destination) && !receipt.CleanupFailed, "stable export consumed once and removed");
+                bool closed = false;
+                try { receipt.TryReceive(4000); } catch (ObjectDisposedException) { closed = true; }
+                Require(closed, "second delivery rejected");
+            }
+            using (var late = new BrowserTransfer(root, Product.Edge, 0))
+            {
+                WriteFixture(late.Destination, edge);
+                bool expired = false;
+                try { late.TryReceive(300_000); } catch (TimeoutException) { expired = true; }
+                Require(expired && !File.Exists(late.Destination) && File.Exists(selected), "expired export removed, independent file retained");
+            }
+            using (var delayed = new BrowserTransfer(root, Product.Edge, 0))
+            {
+                WriteFixture(delayed.Destination, "");
+                Require(delayed.TryReceive(0) == null && delayed.TryReceive(1600) == null && File.Exists(delayed.Destination),
+                    "empty placeholder stays available for the browser writer");
+                File.AppendAllText(delayed.Destination, edge);
+                Require(delayed.TryReceive(2000) == null && delayed.TryReceive(2600)!.SequenceEqual(Encoding.UTF8.GetBytes(edge)),
+                    "a completed export replaces the placeholder");
+            }
+            using (var rename = new BrowserTransfer(root, Product.Chrome, 0))
+            {
+                WriteFixture(rename.Destination, chrome);
+                string staging = rename.Destination + ".partial";
+                Require(rename.TryReceive(0) == null, "first observation of a new export waits for stability");
+                File.Move(rename.Destination, staging);
+                Require(rename.TryReceive(700) == null && File.Exists(staging), "temporary browser filename is ignored");
+                File.Move(staging, rename.Destination);
+                Require(rename.TryReceive(900) == null && rename.TryReceive(1500)!.SequenceEqual(Encoding.UTF8.GetBytes(chrome)),
+                    "file returning after a rename needs a fresh stability interval");
+            }
+            using (var tooLarge = new BrowserTransfer(root, Product.Chrome, 0))
+            {
+                using (var file = File.Create(tooLarge.Destination)) file.SetLength(Import.MaxBytes + 1);
+                bool rejected = false;
+                tooLarge.TryReceive(100);
+                try { tooLarge.TryReceive(900); } catch (InvalidDataException e) when (e.Message == "INPUT_SIZE") { rejected = true; }
+                Require(rejected && !File.Exists(tooLarge.Destination) && !tooLarge.CleanupFailed, "oversize transfer rejected and removed");
+            }
+            foreach (string name in new[] { @"\\server\shared\no.csv", @"C:\folder\test.csv:ads.csv", @"C:\one\..\two.csv", "relative.csv", "bad.txt" })
+            {
+                bool denied = false;
+                try { BrowserTransfer.ReadSelected(name); } catch (InvalidDataException) { denied = true; }
+                if (!denied || BrowserTransfer.TryDeleteSelected(name)) throw new InvalidOperationException("unsafe picker result");
+            }
+            Note("PASS | nonlocal, alternate streams, relative and non-CSV selections and deletes rejected");
+        }
+        catch (Exception ex) { Note($"FAIL | {phase} | {ex.GetType().Name} {ex.HResult:X8} | {ex.StackTrace?.Split('\n')[0]}"); return 1; }
+
+        var app = new Application();
+        var w = new Shell(false, id) { ShowActivated = false, ShowInTaskbar = false, Width = 860, Height = 850,
+            WindowStartupLocation = WindowStartupLocation.Manual, Left = SystemParameters.VirtualScreenLeft - 1600,
+            Top = SystemParameters.VirtualScreenTop };
+        string directory = Path.Combine(root, "personal");
+        const string master = "SYNTHETIC-personal-suite";
+        bool permitted = true;
+        bool browserUnavailable = false;
+        string? destination = null;
+        string? copied = null;
+        Product? launched = null;
+        void Isolated()
+        {
+            if (w.IsActive || Session.Foreground(w) || !w.IsVisible || !w.Ready || w.interactiveSession ||
+                w.allowWindowsPrompt || w.prefs != null || w.disk != null || !w.locked || w.accounts.Length != 0)
+            {
+                Note($"Guard | active={w.IsActive} foreground={Session.Foreground(w)} visible={w.IsVisible} ready={w.Ready} demo locked={w.locked}");
+                throw new InvalidOperationException("isolation");
+            }
+        }
+        void Mount(Product? browser = null)
+        {
+            Isolated();
+            var page = new PersonalPage(w, directory, () => permitted, (browser, path) => {
+                destination = path;
+                if (browserUnavailable) throw new FileNotFoundException();
+                launched = browser;
+            }, () => selected, text => copied = text);
+            w.MountPersonal(page, browser);
+            w.UpdateLayout();
+        }
+        T? Find<T>(string control) where T : FrameworkElement => Elements<T>(w.ToolPanel)
+            .SingleOrDefault(x => x.IsVisible && AutomationProperties.GetAutomationId(x) == control);
+        async Task Until(string id, Func<bool>? ready = null, int timeoutMs = 8000)
+        {
+            phase = "wait for " + id;
+            long start = Environment.TickCount64;
+            while (Environment.TickCount64 - start < timeoutMs)
+            {
+                await Task.Delay(40);
+                Isolated();
+                w.UpdateLayout();
+                if (ready?.Invoke() ?? Find<Button>(id) != null) return;
+            }
+            throw new TimeoutException();
+        }
+        async Task Click(string id)
+        {
+            phase = "invoke " + id;
+            Isolated();
+            var button = Find<Button>(id);
+            if (button == null || !button.IsEnabled ||
+                new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke) is not IInvokeProvider invoke)
+                throw new InvalidOperationException("action unavailable");
+            invoke.Invoke();
+            await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            w.UpdateLayout();
+        }
+        bool Shows(string text) => Elements<TextBlock>(w.ToolPanel).Any(t => t.IsVisible && t.Text.Contains(text));
+        void Shot(string name)
+        {
+            phase = "capture " + name;
+            Isolated();
+            if (Shows("SYNTHETIC-") || Shows("synthetic-iris") || Shows("synthetic-fern") ||
+                Elements<PasswordBox>(w.ToolPanel).Any(p => p.Password.Length > 0) ||
+                Elements<ScrollViewer>(w.ToolPanel).Any(s => s.ScrollableWidth > 0)) throw new InvalidOperationException("unsafe preview");
+            SaveLoginPreview(w.LayoutRoot, VisualTreeHelper.GetDpi(w.LayoutRoot).PixelsPerInchX,
+                Path.Combine(report, name + ".png"), Isolated);
+        }
+        BrowserCredential[] Reopen()
+        {
+            var key = Encoding.UTF8.GetBytes(master);
+            try { using var vault = PersonalVault.Open(directory, key, false); return vault.Rows; }
+            finally { CryptographicOperations.ZeroMemory(key); }
+        }
+        async void Run(object? sender, EventArgs args)
+        {
+            w.ContentRendered -= Run;
+            try
+            {
+                phase = "gate";
+                w.Theme.SelectedIndex = 1;
+                w.UpdateLayout();
+                Shot("start");
+                Require(w.PersonalEntry.IsVisible && w.PersonalEntry.IsEnabled && w.PersonalEntry.Focusable,
+                    "personal vault accessible from the locked startup screen");
+                ((IInvokeProvider)new ButtonAutomationPeer(w.PersonalEntry).GetPattern(PatternInterface.Invoke)!).Invoke();
+                await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.ContextIdle);
+                Require(w.personal == null && !w.ToolsOpen, "test instance cannot start a real personal vault session");
+                Mount();
+                Require(ProcessHardening.IsWindowCaptureProtected(w.hwnd), "personal vault window excluded from screen capture");
+                Shot("create");
+                Find<PasswordBox>("PersonalMaster")!.Password = master;
+                Find<PasswordBox>("RepeatMaster")!.Password = master + "x";
+                await Click("OpenPersonal");
+                Require(!PersonalVault.Exists(directory), "mismatched confirmation creates no vault");
+                Find<PasswordBox>("RepeatMaster")!.Password = master;
+                await Click("OpenPersonal");
+                await Until("TransferChrome");
+                await Click("TransferChrome");
+                Shot("chrome");
+                await Click("ReceiveExport");
+                Require(launched == Product.Chrome && destination != null, "Chrome requested by explicit action");
+                Require(Find<Button>("PickExport") == null && Elements<TextBox>(w.ToolPanel).Any(t => t.IsVisible &&
+                    t.IsReadOnly && t.Text == "chrome://password-manager/settings"), "handoff offers the settings address and excludes parallel file selection");
+                Shot("waiting");
+                copied = null;
+                await Click("CopyDestination");
+                Require(copied == destination, "one-click recopy puts exact destination in clipboard handler");
+                await Click("CopySettingsUrl");
+                Require(copied == "chrome://password-manager/settings", "one-click copy settings address works");
+                WriteFixture(destination!, chrome + "\"unfinished");
+                await Until("ReceiveExport");
+                Require(Shows("引号有误") && !Shows("SYNTHETIC-") && !Shows("garden.example") && !File.Exists(destination) &&
+                    Reopen().Length == 0, "invalid final row cleared without exposing or saving earlier rows");
+                await Click("ReceiveExport");
+                permitted = false;
+                WriteFixture(destination!, chrome);
+                await Until("return to window", () => Shows("文件已接收"));
+                Require(!File.Exists(destination) && !Shows("garden.example") && Find<Button>("CommitPersonal") == null,
+                    "background receipt removes the export but keeps sites and review actions hidden");
+                permitted = true;
+                await Until("CommitPersonal");
+                Require(!File.Exists(destination) && Reopen().Length == 0 && !Shows("SYNTHETIC-") &&
+                    Shows("garden.example") && Shows("atlas.example"), "masked preview after receipt, no write before confirmation");
+                await Click("CancelPersonal");
+                Require(Reopen().Length == 0, "cancel leaves vault empty");
+                await Click("TransferChrome");
+                await Click("ReceiveExport");
+                WriteFixture(destination!, chrome);
+                await Until("CommitPersonal");
+                permitted = false;
+                await Click("CommitPersonal");
+                Require(Reopen().Length == 0, "background confirmation refused");
+                permitted = true;
+                await Click("CommitPersonal");
+                await Until("TransferEdge");
+                var initial = Reopen();
+                Require(initial.Length == 2 && initial.All(x => x.Source == Product.Chrome) &&
+                    initial[0].Password == "SYNTHETIC-a,1" && initial[0].Note == "两行\r\n备注", "Chrome fields persisted in encrypted personal vault");
+                Require(Find<Button>("ContinueOtherBrowser") != null, "chained migration suggests continuing with Edge after Chrome");
+                Shot("home-chained");
+                w.Theme.SelectedIndex = 2;
+                w.Width = 430;
+                await Click("ContinueOtherBrowser");
+                Shot("edge-narrow");
+                await Click("ReceiveExport");
+                Require(launched == Product.Edge, "Edge requested by explicit action");
+                Require(Elements<TextBox>(w.ToolPanel).Any(t => t.IsVisible && t.IsReadOnly && t.Text == destination),
+                    "manual fallback exposes this request's exact destination");
+                WriteFixture(destination!, edge);
+                await Click("CancelTransfer");
+                Require(!File.Exists(destination) && Reopen().SequenceEqual(initial), "cancel while waiting removes only the pending transfer");
+                await Click("TransferEdge");
+                browserUnavailable = true;
+                await Click("ReceiveExport");
+                browserUnavailable = false;
+                Require(Shows("请手动打开 Edge") && Elements<TextBox>(w.ToolPanel).Any(t => t.IsVisible &&
+                    t.IsReadOnly && t.Text == "edge://settings/autofill/passwords"), "missing browser launcher still allows manual handoff");
+                WriteFixture(destination!, edge);
+                await Until("CommitPersonal");
+                var choice = Find<CheckBox>("ReplacePersonal0")!;
+                Require(choice.IsChecked == false && Reopen().SequenceEqual(initial) && !File.Exists(destination),
+                    "Edge conflict defaults to retaining the original");
+                Shot("conflict-narrow");
+                permitted = false;
+                await Click("ReplaceAllPersonal");
+                Require(Shows("替换 0 条"), "background bulk replace refused");
+                permitted = true;
+                await Click("ReplaceAllPersonal");
+                Require(Shows("替换 1 条"), "foreground bulk replace selects all conflicts");
+                await Click("KeepAllPersonal");
+                Require(Shows("替换 0 条"), "foreground bulk keep clears all conflict selections");
+                choice = Find<CheckBox>("ReplacePersonal0")!;
+                var toggle = (IToggleProvider)new CheckBoxAutomationPeer(choice).GetPattern(PatternInterface.Toggle)!;
+                phase = "background conflict selection";
+                permitted = false;
+                toggle.Toggle();
+                await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.ContextIdle);
+                Require(choice.IsChecked == false && Shows("替换 0 条"), "background selection cannot opt into replacing an existing password");
+                permitted = true;
+                toggle.Toggle();
+                await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.ContextIdle);
+                Require(choice.IsChecked == true && Shows("替换 1 条"), "foreground conflict selection updates the replacement count");
+                permitted = false;
+                toggle.Toggle();
+                await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.ContextIdle);
+                Require(choice.IsChecked == true && Shows("替换 1 条"), "background action cannot revoke the user's conflict choice");
+                permitted = true;
+                await Click("CommitPersonal");
+                await Until("TransferChrome");
+                var merged = Reopen();
+                Require(merged.Length == 3 && merged[0].Password == "SYNTHETIC-new" && merged[0].Source == Product.Edge &&
+                    merged[1] == initial[1] && merged[2].Username == "synthetic-fern", "one replacement, one duplicate, one addition");
+                await Click("CloseTools");
+                Require(!w.ToolsOpen && w.personal == null && w.Gate.IsVisible, "return locks personal session");
+                Mount(Product.Edge);
+                Find<PasswordBox>("PersonalMaster")!.Password = master;
+                await Click("OpenPersonal");
+                await Until("PickExport");
+                await Click("PickExport");
+                await Until("CommitPersonal");
+                Require(!Find<Button>("CommitPersonal")!.IsEnabled && File.ReadAllText(selected) == edge, "duplicate-only import disabled and selected file untouched");
+                await Click("CancelPersonal");
+                // Verify drag-and-drop fallback during active waiting + explicit post-import CSV deletion.
+                string dropped = Path.Combine(root, "dropped.csv");
+                WriteFixture(dropped, "name,url,username,password\nStudio,https://studio.example/,synthetic-drop,SYNTHETIC-drop\n");
+                await Click("TransferEdge");
+                await Click("ReceiveExport");
+                permitted = false;
+                Require(!w.personal!.TryImportDroppedPath(dropped), "background drop rejected");
+                permitted = true;
+                Require(w.personal!.TryImportDroppedPath(dropped), "foreground drop cancels waiting transfer and opens preview");
+                await Until("CommitPersonal");
+                await Click("CommitPersonal");
+                await Until("DeleteImportedCsv");
+                Require(File.Exists(dropped) && Reopen().Length == 4, "dropped CSV retained until user clicks explicit delete");
+                await Click("DeleteImportedCsv");
+                merged = Reopen();
+                Require(!File.Exists(dropped) && Find<Button>("DeleteImportedCsv") == null && merged.Length == 4,
+                    "explicit cleanup deletes the dropped plaintext CSV without altering vault");
+                w.Width = 860;
+                w.Theme.SelectedIndex = 3;
+                w.UpdateLayout();
+                Shot("directory-contrast");
+                var query = Find<TextBox>("FindPersonal")!;
+                query.Text = "atlas";
+                w.UpdateLayout();
+                Require(Shows("atlas.example") && !Shows("garden.example") && !Shows("SYNTHETIC-"), "search limits masked directory");
+                await Click("RevealPersonal0");
+                Require(Shows("SYNTHETIC-atlas") && !Shows("SYNTHETIC-new"), "explicit reveal after search");
+                var secretDisplay = Find<ProtectedTextBlock>("SecretDisplay0")!;
+                var secretPeer = UIElementAutomationPeer.CreatePeerForElement(secretDisplay)!;
+                Require(secretPeer.IsPassword() && !secretPeer.GetName().Contains("SYNTHETIC-") &&
+                    !secretPeer.GetName().Contains("synthetic-iris") &&
+                    secretPeer.GetPattern(PatternInterface.Value) == null &&
+                    secretPeer.GetPattern(PatternInterface.Text) == null,
+                    "revealed password hidden from Windows UI Automation tree");
+                query.Clear();
+                w.UpdateLayout();
+                Require(!Shows("SYNTHETIC-") && Shows("garden.example"), "search change hides the previously revealed result");
+                await Click("RevealPersonal0");
+                Require(Shows("SYNTHETIC-new") && !Shows("SYNTHETIC-atlas"), "first row is revealed independently");
+                long revealedAt = Environment.TickCount64;
+                await Click("RevealPersonal1");
+                Require(Shows("SYNTHETIC-atlas") && !Shows("SYNTHETIC-new"), "revealing another row immediately conceals the first");
+                await Until("timed concealment", () => !Shows("SYNTHETIC-"), 22000);
+                Require(Environment.TickCount64 - revealedAt >= 14_000 && Find<Button>("RevealPersonal1")?.Content as string == "显示 15 秒" &&
+                    !Shows("synthetic-iris"), "15-second display automatically hides username and password");
+                await Click("RevealPersonal1");
+                w.personal!.Conceal();
+                Require(!Shows("SYNTHETIC-atlas"), "hide removes revealed text");
+                await Click("TransferEdge");
+                await Click("ReceiveExport");
+                WriteFixture(destination!, edge);
+                Require(w.CheckIdle(w.lastInteraction + 300_000) && !File.Exists(destination) &&
+                    w.personal == null && !w.ToolsOpen && Reopen().SequenceEqual(merged), "idle lock revokes pending transfer without changing saved entries");
+                Note("PASS | isolated non-activated WPF, no live browser, credentials, system picker or clipboard used");
+                app.Shutdown(0);
+            }
+            catch (Exception ex)
+            {
+                Note($"FAIL | {phase} | {ex.GetType().Name} | {ex.StackTrace?.Split('\n')[0]}");
+                app.Shutdown(1);
+            }
+        }
+        w.ContentRendered += Run;
+        return app.Run(w);
+    }
+}

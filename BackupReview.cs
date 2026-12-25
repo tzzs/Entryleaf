@@ -79,16 +79,43 @@ public partial class Shell
         Status.Text="已核验备份，尚未替换文件。";
         MountTools(verb,body=>{
             ToolHeading(body,restore ? "用备份替换本地演示库" : "用本地演示库替换上次备份");
-            body.Children.Add(ToolText($"当前库 {original.Rows().Length} 个账号    ·    已验证的备份 {backup.Rows().Length} 个账号",14,false,"Muted"));
-            AddToolRow(body,"新增账号","",ToolText(added.ToString(),15,true));
-            AddToolRow(body,"移除账号","改名按移除旧名、增加新名计算。",ToolText(removed.ToString(),15,true,removed>0 ? "Danger":"Ink"));
-            AddToolRow(body,"密码变更","同站同名的账号",ToolText(changed.ToString(),15,true));
-            AddToolRow(body,"星标变更","同站同名的账号",ToolText(stars.ToString(),15,true));
-            var notice=ToolText(restore ? "确认后，备份以来的新增、编辑和删除都会被撤销。" :
-                "仅保留这一份备份。确认后，原备份将被替换。",13,false,"Muted");
-            notice.Margin=new Thickness(0,15,0,18);
-            body.Children.Add(notice);
-            var actions=new WrapPanel();
+            var summary=ToolText($"当前库 {original.Rows().Length} 个账号  ·  已验证的备份 {backup.Rows().Length} 个账号",13.5,false,"Muted");
+            summary.Margin=new Thickness(4,0,0,12);
+            body.Children.Add(summary);
+
+            var metrics=new System.Windows.Controls.Primitives.UniformGrid { Columns=2, Margin=new Thickness(-4,0,-4,8) };
+            void Metric(string label,int value,string hint,string tone="Ink")
+            {
+                var stack=new StackPanel();
+                var num=ToolText(value.ToString(),24,true,tone);
+                num.FontFamily=new System.Windows.Media.FontFamily("Segoe UI Variable Display, Segoe UI");
+                stack.Children.Add(num);
+                var title=ToolText(label,13.5,true);
+                title.Margin=new Thickness(0,2,0,0);
+                stack.Children.Add(title);
+                if (hint.Length>0)
+                {
+                    var sub=ToolText(hint,12,false,"Muted");
+                    sub.Margin=new Thickness(0,2,0,0);
+                    stack.Children.Add(sub);
+                }
+                var card=new Border { Child=stack, CornerRadius=new CornerRadius(12), BorderThickness=new Thickness(1),
+                    Padding=new Thickness(14,12,14,12), Margin=new Thickness(4) };
+                card.SetResourceReference(Border.BackgroundProperty,"Card");
+                card.SetResourceReference(Border.BorderBrushProperty,"SoftEdge");
+                metrics.Children.Add(card);
+            }
+            Metric("新增账号",added,"将写入库中的记录",added>0 ? "Accent" : "Ink");
+            Metric("移除账号",removed,"改名按移除旧名计",removed>0 ? "Danger" : "Ink");
+            Metric("密码变更",changed,"同站同名的账号");
+            Metric("星标变更",stars,"同站同名的账号");
+            body.Children.Add(metrics);
+
+            body.Children.Add(ToolBanner(restore ? "确认后，备份以来的新增、编辑和删除都会被撤销。" :
+                "仅保留这一份备份。确认后，原备份将被替换。",
+                restore ? "Danger" : "Muted", restore ? "DangerSoft" : "Card", restore ? "DangerBorder" : "SoftEdge"));
+
+            var actions=new WrapPanel { Margin=new Thickness(0,16,0,0) };
             var apply=ToolAction("确认"+verb,"CommitBackup",async ()=>{
                 if (guard.Epoch!=sessionEpoch || guard.Snapshot!=disk || !ManagementReady()) return;
                 CloseTools();

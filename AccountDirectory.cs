@@ -56,6 +56,7 @@ public partial class Shell
             if (e.OriginalSource==Viewport && e.ViewportHeightChange!=0) ArrangeDirectory();
         };
         ListPane.SizeChanged += (_,_)=>UpdateColumns();
+        SearchHost.SizeChanged += (_,_)=>FindShortcut.Visibility=Show(Search.Text.Length==0 && SearchHost.ActualWidth>=294);
         sort=settings.DirectorySort;
         QuickBrowse.Click += (_,_) => OpenExamples();
         SettingsButton.Click+=(_,_)=>OpenTools("settings");
@@ -205,7 +206,7 @@ public partial class Shell
         Grid.SetColumn(Lock,fullLock ? 0 : 2);
         Grid.SetColumnSpan(Lock,fullLock ? 3 : 1);
         VaultBadge.Text=browsing ? "示例库" : "本地库";
-        VaultBadge.Visibility=SettingsLinks.Visibility=Show(list && !compact);
+        VaultBadgeRow.Visibility=VaultBadge.Visibility=SettingsLinks.Visibility=Show(list && !compact);
         DirectoryTabs.Visibility=Show(list && !compact);
         MobileMenu.Visibility=Show(list && compact);
         if (!managing) return;
@@ -221,9 +222,10 @@ public partial class Shell
         ListBack.Content="←  返回列表";
         ListCol.Width=showDetail ? new GridLength(0) : new GridLength(1,GridUnitType.Star);
         InspectCol.Width=showDetail ? new GridLength(1,GridUnitType.Star) : new GridLength(0);
-        InspectPane.Padding=new Thickness(8,4,10,0);
-        InspectPane.BorderThickness=new Thickness(0);
-        Manager.Height=Math.Max(198,Viewport.ViewportHeight-(compact ? Rail.ActualHeight+12 : browsing ? 22 : 50));
+        InspectPane.Padding=showDetail ? new Thickness(16,14,10,14) : new Thickness(20,18,14,18);
+        InspectPane.Margin=showDetail ? new Thickness(0,0,0,8) : new Thickness(16,0,0,0);
+        InspectPane.BorderThickness=new Thickness(1);
+        Manager.Height=Math.Max(198,Viewport.ViewportHeight-(compact ? Rail.ActualHeight+16 : browsing ? 44 : 74));
         FindShortcut.Visibility=Show(Search.Text.Length==0 && SearchHost.ActualWidth>=294);
         UpdateColumns();
         UpdateExpansion();
@@ -253,20 +255,38 @@ public partial class Shell
             return;
         }
         if(next==null) return;
-        var inline=new DockPanel { Margin=new Thickness(32,0,3,4),MinHeight=30 };
+        var inline=new DockPanel { Margin=new Thickness(48,0,4,10), MinHeight=34 };
         DockPanel.SetDock(InspectActions,Dock.Right);
         inline.Children.Add(InspectActions);
-        var intro=new TextBlock { VerticalAlignment=VerticalAlignment.Center, FontSize=13, TextTrimming=TextTrimming.CharacterEllipsis,
-            Text=browsing ? "示例目录     ·     无密码数据" : "密码    ••••••••••        |        本机 KDBX 演示库" };
+        var meta=new StackPanel { Orientation=Orientation.Horizontal, VerticalAlignment=VerticalAlignment.Center };
+        var tag=new Border { CornerRadius=new CornerRadius(6), Padding=new Thickness(7,2,7,2), Margin=new Thickness(0,0,10,0),
+            BorderThickness=new Thickness(1), VerticalAlignment=VerticalAlignment.Center };
+        tag.SetResourceReference(Border.BackgroundProperty,"Panel");
+        tag.SetResourceReference(Border.BorderBrushProperty,"AccentBorder");
+        var tagText=new TextBlock { Text=browsing ? "示例目录" : "本机 KDBX", FontSize=11.5, FontWeight=FontWeights.SemiBold };
+        tagText.SetResourceReference(TextBlock.ForegroundProperty,"Accent");
+        tag.Child=tagText;
+        meta.Children.Add(tag);
+        var intro=new TextBlock { VerticalAlignment=VerticalAlignment.Center, FontSize=12.5, TextTrimming=TextTrimming.CharacterEllipsis,
+            Text=browsing ? "无密码数据 · 退出预览后清空" : "密码  ••••••••••" };
         intro.SetResourceReference(TextBlock.ForegroundProperty,"Muted");
-        inline.Children.Add(intro);
-        next.Display(inline);
+        meta.Children.Add(intro);
+        inline.Children.Add(meta);
+        var wrap=new StackPanel();
+        var rule=new Border { Height=1, Margin=new Thickness(48,0,6,8), Opacity=0.65 };
+        rule.SetResourceReference(Border.BackgroundProperty,"AccentBorder");
+        wrap.Children.Add(rule);
+        wrap.Children.Add(inline);
+        next.Display(wrap);
     }
 
     Button LoginAction(DirectoryRow row,int version)
     {
-        var action=new Button { Content="本站演示",Padding=new Thickness(9,3,9,3),MinHeight=29,Margin=new Thickness(0,0,8,0) };
+        var action=new Button { Content="本站演示",Padding=new Thickness(11,4,11,4),MinHeight=30,FontSize=12.5,
+            FontWeight=FontWeights.SemiBold,Margin=new Thickness(0,0,6,0),BorderThickness=new Thickness(1) };
         action.SetResourceReference(ForegroundProperty,"Accent");
+        action.SetResourceReference(BackgroundProperty,"Panel");
+        action.SetResourceReference(BorderBrushProperty,"AccentBorder");
         AutomationProperties.SetAutomationId(action,"OpenDemo"+row.Sample);
         AutomationProperties.SetName(action,"打开 "+row.Site+" 登录演示，不自动填入");
         action.Click+=(_,_)=>{
@@ -375,16 +395,23 @@ public partial class Shell
         foreach (var other in directory.Where(r=>r.Entry.Domain==row.Entry.Domain && r!=row))
         {
             var content=new DockPanel();
-            var arrow=new TextBlock {Text="›", FontSize=19, VerticalAlignment=VerticalAlignment.Center};
+            var arrow=new TextBlock {Text="\uE76C", FontFamily=new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                FontSize=11, VerticalAlignment=VerticalAlignment.Center};
+            arrow.SetResourceReference(TextBlock.ForegroundProperty,"Muted");
             DockPanel.SetDock(arrow,Dock.Right);
             content.Children.Add(arrow);
-            content.Children.Add(new TextBlock {Text=other.Site,Width=90,VerticalAlignment=VerticalAlignment.Center});
-            var suffix=new TextBlock {Text=other.Masked,VerticalAlignment=VerticalAlignment.Center};
+            var label=new TextBlock {Text=other.Site,Width=88,FontWeight=FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center};
+            label.SetResourceReference(TextBlock.ForegroundProperty,"Ink");
+            content.Children.Add(label);
+            var suffix=new TextBlock {Text=other.Masked,FontFamily=new FontFamily("Cascadia Mono, Consolas"),
+                FontSize=13,VerticalAlignment=VerticalAlignment.Center};
             suffix.SetResourceReference(TextBlock.ForegroundProperty,"Muted");
             content.Children.Add(suffix);
             var button=new Button {Content=content,HorizontalContentAlignment=HorizontalAlignment.Stretch,
-                MinHeight=35,Padding=new Thickness(2,1,8,1)};
-            button.SetResourceReference(ForegroundProperty,"Accent");
+                MinHeight=38,Padding=new Thickness(12,4,12,4),Margin=new Thickness(0,0,0,6),BorderThickness=new Thickness(1)};
+            button.SetResourceReference(BackgroundProperty,"Panel");
+            button.SetResourceReference(BorderBrushProperty,"SoftEdge");
+            button.SetResourceReference(ForegroundProperty,"Ink");
             AutomationProperties.SetName(button,"查看 "+other.Description);
             button.Click+=(_,_)=>{
                 if (!managing || detail!=null || version!=listVersion || !ReferenceEquals(ResultRows.SelectedItem,row) || busy) return;
@@ -407,9 +434,11 @@ public partial class Shell
     {
         string caption=deleting ? "删除" : "编辑";
         int index=row.Sample;
-        var b=new Button {Content=caption,Padding=new Thickness(12,3,12,3),MinHeight=29,Margin=new Thickness(0,0,8,0)};
-        b.SetResourceReference(ForegroundProperty,deleting ? "Danger" : "Accent");
-        b.SetResourceReference(BackgroundProperty,deleting ? "Canvas" : "Soft");
+        var b=new Button {Content=caption,Padding=new Thickness(11,4,11,4),MinHeight=30,FontSize=12.5,
+            FontWeight=FontWeights.SemiBold,Margin=new Thickness(0,0,6,0),BorderThickness=new Thickness(1)};
+        b.SetResourceReference(ForegroundProperty,deleting ? "Danger" : "Ink");
+        b.SetResourceReference(BackgroundProperty,deleting ? "DangerSoft" : "Panel");
+        b.SetResourceReference(BorderBrushProperty,deleting ? "DangerBorder" : "Edge");
         AutomationProperties.SetAutomationId(b,(deleting ? "Delete" : "Edit")+index);
         AutomationProperties.SetName(b,$"{caption} {row.Site} {row.Masked}");
         b.Click+=(_,_)=>{
