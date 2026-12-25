@@ -2,11 +2,12 @@
 
 **本地优先的 Windows 桌面密码库与账号管理器（.NET 10 WPF）**
 
+[![CI](https://github.com/tzzs/Entryleaf/actions/workflows/ci.yml/badge.svg)](https://github.com/tzzs/Entryleaf/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-0D6E59.svg)](LICENSE)
 [![Platform: Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-141F1C.svg)](#快速开始)
-[![.NET 10 WPF](https://img.shields.io/badge/.NET-10%20WPF-3DD1AE.svg)](#构建与验证)
+[![.NET 10 WPF](https://img.shields.io/badge/.NET-10%20WPF-3DD1AE.svg)](#快速开始)
 
-[下载预览版](https://github.com/tzzs/Entryleaf/releases/tag/v0.1.0-preview.1) · [Chrome / Edge 迁移说明](BROWSER-TRANSFER.md) · [安全与威胁模型](SECURITY.md) · [本地验收记录](ACCEPTANCE.md) · [许可说明](NOTICE.md)
+[Releases 下载安装包](https://github.com/tzzs/Entryleaf/releases) · [Chrome / Edge 迁移说明](BROWSER-TRANSFER.md) · [安全与威胁模型](SECURITY.md) · [本地验收记录](ACCEPTANCE.md) · [许可说明](NOTICE.md)
 
 > **开发状态提示**：个人密码库与 Chrome/Edge 迁移功能已在当前主干源码实现并通过自动化测试，但**尚无个人库备份恢复功能，也未经过第三方独立安全审计**。请先用测试账号体验，勿将其作为真实密码的唯一存储。已发布的 `v0.1.0-preview.1` 压缩包仅包含合成数据演示。
 
@@ -51,7 +52,17 @@ Entryleaf 严格遵守透明的安全边界（详见 [SECURITY.md](SECURITY.md) 
 - PowerShell 7（`pwsh`）
 - Node.js 22+（仅用于运行样本生成器与早期解析器单测）
 
-### 构建与运行
+### 直接安装（推荐）
+
+前往 [GitHub Releases](https://github.com/tzzs/Entryleaf/releases) 下载对应版本的 Windows x64 自包含安装包或便携包（无需额外安装 .NET 10 运行时）：
+
+- `Entryleaf-<version>-win-x64-setup.exe`：Windows 安装程序（Inno Setup，默认安装到受保护的 `Program Files\Entryleaf`，安装完成后自动以非管理员标准用户身份启动）
+- `Entryleaf-<version>-win-x64-portable.zip`：绿色免安装便携压缩包
+- `SHA256SUMS.txt`：发布产物 SHA-256 校验摘要
+
+> 推送形如 `v0.2.0` 或 `v0.2.0-preview.1` 的语义化标签（或在 GitHub Actions 手动运行 `Release` 工作流）即会自动运行测试、编译自包含应用与 Windows 安装包并发布到 GitHub Releases。
+
+### 从源码构建与运行
 
 ```powershell
 # 1. 首次在新环境拉取并校验本地 Windows SDK 与 Go 工具链缓存

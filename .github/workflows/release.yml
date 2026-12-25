@@ -1,0 +1,158 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. v0.2.0 or v0.2.0-preview.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    name: Build & Publish Windows x64 Installer
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $tag = if ($env:EVENT_NAME -eq 'workflow_dispatch') { $env:INPUT_TAG } else { $env:REF_NAME }
+          if ($tag -notmatch '^v(\d+\.\d+\.\d+)([\-+].+)?$') {
+            throw "Tag '$tag' must follow semantic versioning like v0.2.0 or v0.2.0-preview.1"
+          }
+          $version = $tag.Substring(1)
+          $fileVersion = "$($Matches[1]).0"
+          $prerelease = if ($version.Contains('-')) { 'true' } else { 'false' }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "file_version=$fileVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "prerelease=$prerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Tag=$tag Version=$version FileVersion=$fileVersion Prerelease=$prerelease"
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify pinned Windows SDK reference pack
+        run: pwsh -NoProfile -File .\verify-windows-sdk.ps1 -Prepare
+
+      - name: Prepare Go KDBX toolchain & run Go tests
+        run: pwsh -NoProfile -File .\test\kdbx\check.ps1 -Prepare
+
+      - name: Generate synthetic test fixtures & run pre-release checks
+        run: |
+          node fixtures.mjs
+          node invalid-fixture.mjs
+          node browser-fixtures.mjs
+          node browser-fixtures.mjs --quoted
+          node browser-fixtures.mjs --batch
+          dotnet restore Entryleaf.csproj --source .\obj\windows-sdk --packages .\obj\local-packages
+          dotnet build Entryleaf.csproj -c Release --no-restore -p:UseSharedCompilation=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dll = '.\bin\Release\Kdbx\net10.0-windows\Entryleaf.dll'
+          dotnet $dll --test-import
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet $dll --check-desktop-workflow
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet $dll --render-preview
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh -NoProfile -File .\check-lifecycle.ps1 -DataOnly
+          pwsh -NoProfile -File .\check-vault.ps1 -Management -DataOnly
+
+      - name: Publish self-contained Windows x64 application
+        run: |
+          $version = '${{ steps.meta.outputs.version }}'
+          $fileVersion = '${{ steps.meta.outputs.file_version }}'
+          $sources = "https://api.nuget.org/v3/index.json;$((Resolve-Path .\obj\windows-sdk).Path)"
+          dotnet publish Entryleaf.csproj -c Release -r win-x64 --self-contained true `
+            -p:Version="$version" -p:FileVersion="$fileVersion" -p:AssemblyVersion="$fileVersion" `
+            -p:RestoreSources="$sources" -p:UseSharedCompilation=false -o .\bin\publish\win-x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Remove PDB debug symbols from end-user distribution packages.
+          Get-ChildItem .\bin\publish\win-x64 -Filter *.pdb | Remove-Item -Force
+          foreach ($req in 'Entryleaf.exe', 'Entryleaf.Vault.exe', 'LICENSE', 'NOTICE.md', 'THIRD_PARTY_NOTICES.md') {
+            if (!(Test-Path (Join-Path .\bin\publish\win-x64 $req))) { throw "Missing published file: $req" }
+          }
+
+      - name: Build Windows Installer (.exe) & Portable Archive (.zip)
+        run: |
+          $version = '${{ steps.meta.outputs.version }}'
+          New-Item -ItemType Directory -Path .\dist -Force | Out-Null
+
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path -LiteralPath $iscc)) { $iscc = (Get-Command ISCC.exe).Source }
+          $args = @(
+            "/DAppVersion=$version",
+            '/DSourceDir=..\bin\publish\win-x64',
+            '/DOutputDir=..\dist'
+          )
+          if (Test-Path (Join-Path (Split-Path $iscc) 'Languages\ChineseSimplified.isl')) { $args += '/DHasZhCN=1' }
+          & $iscc @args .\installer\Entryleaf.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $zipPath = ".\dist\Entryleaf-$version-win-x64-portable.zip"
+          Compress-Archive -Path .\bin\publish\win-x64\* -DestinationPath $zipPath -CompressionLevel Optimal -Force
+
+          $setupPath = ".\dist\Entryleaf-$version-win-x64-setup.exe"
+          if (!(Test-Path -LiteralPath $setupPath) -or !(Test-Path -LiteralPath $zipPath)) {
+            throw "Expected release artifacts missing"
+          }
+
+          $sums = foreach ($file in (Get-Item $setupPath), (Get-Item $zipPath)) {
+            "$((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($file.Name)"
+          }
+          [IO.File]::WriteAllText("$PWD\dist\SHA256SUMS.txt", ($sums -join "`n") + "`n", (New-Object Text.UTF8Encoding($false)))
+          Get-Content .\dist\SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = '${{ steps.meta.outputs.tag }}'
+          $version = '${{ steps.meta.outputs.version }}'
+          $prerelease = '${{ steps.meta.outputs.prerelease }}' -eq 'true'
+          $assets = @(
+            ".\dist\Entryleaf-$version-win-x64-setup.exe",
+            ".\dist\Entryleaf-$version-win-x64-portable.zip",
+            ".\dist\SHA256SUMS.txt"
+          )
+
+          $exists = $true
+          gh release view $tag 2>$null | Out-Null
+          if ($LASTEXITCODE -ne 0) { $exists = $false }
+
+          if ($exists) {
+            gh release upload $tag @assets --clobber
+          } else {
+            $cmd = @('release', 'create', $tag) + $assets + @(
+              '--title', "Entryleaf $tag (Windows x64)",
+              '--generate-notes'
+            )
+            if ($prerelease) { $cmd += '--prerelease' }
+            & gh @cmd
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

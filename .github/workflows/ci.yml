@@ -1,0 +1,99 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-verify:
+    name: Build & Verify (Windows x64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Cache Windows SDK & Go toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            obj/windows-sdk
+            obj/kdbx-check/go1.26.12.windows-amd64.zip
+            obj/kdbx-check/packages
+          key: windows-toolchains-${{ hashFiles('verify-windows-sdk.ps1', 'test/kdbx/check.ps1', 'test/kdbx/go.sum') }}
+
+      - name: Verify pinned Windows SDK reference pack
+        run: pwsh -NoProfile -File .\verify-windows-sdk.ps1 -Prepare
+
+      - name: Prepare Go KDBX toolchain & run Go tests
+        run: pwsh -NoProfile -File .\test\kdbx\check.ps1 -Prepare
+
+      - name: Generate synthetic test fixtures
+        run: |
+          if (!(Test-Path .\garden.synthetic.csv)) { node fixtures.mjs }
+          if (!(Test-Path .\invalid.synthetic.csv)) { node invalid-fixture.mjs }
+          if (!(Test-Path .\samples\chrome.demo.csv)) { node browser-fixtures.mjs }
+          if (!(Test-Path .\samples\quoted\chrome.demo.csv)) { node browser-fixtures.mjs --quoted }
+          if (!(Test-Path .\samples\batch\chrome.batch.csv)) { node browser-fixtures.mjs --batch }
+
+      - name: Restore & build Release
+        run: |
+          dotnet restore Entryleaf.csproj --source .\obj\windows-sdk --packages .\obj\local-packages
+          dotnet build Entryleaf.csproj -c Release --no-restore -p:UseSharedCompilation=false
+
+      - name: Run Node parser tests
+        run: npm test
+
+      - name: Run headless .NET import, layout & workflow checks
+        run: |
+          $dll = '.\bin\Release\Kdbx\net10.0-windows\Entryleaf.dll'
+          dotnet $dll --test-import
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet $dll --check-desktop-workflow
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet $dll --render-preview
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run multi-process KDBX data checks
+        run: |
+          pwsh -NoProfile -File .\check-lifecycle.ps1 -DataOnly
+          pwsh -NoProfile -File .\check-vault.ps1 -DataOnly
+          pwsh -NoProfile -File .\check-vault.ps1 -Quoted -DataOnly
+          pwsh -NoProfile -File .\check-vault.ps1 -Batch -DataOnly
+          pwsh -NoProfile -File .\check-vault.ps1 -Management -DataOnly
+
+      - name: Smoke-test self-contained publish & Inno Setup installer
+        run: |
+          $sources = "https://api.nuget.org/v3/index.json;$((Resolve-Path .\obj\windows-sdk).Path)"
+          dotnet publish Entryleaf.csproj -c Release -r win-x64 --self-contained true `
+            -p:RestoreSources="$sources" -p:UseSharedCompilation=false -o .\bin\publish\win-x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path -LiteralPath $iscc)) { $iscc = (Get-Command ISCC.exe).Source }
+          $args = @('/DAppVersion=0.0.0-ci', '/DSourceDir=..\bin\publish\win-x64', '/DOutputDir=..\dist')
+          if (Test-Path (Join-Path (Split-Path $iscc) 'Languages\ChineseSimplified.isl')) { $args += '/DHasZhCN=1' }
+          & $iscc @args .\installer\Entryleaf.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem .\dist\*.exe | Select-Object Name, Length
