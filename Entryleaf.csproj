@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <Product>Entryleaf</Product>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <TargetFramework>net10.0-windows10.0.22000.0</TargetFramework>
@@ -24,24 +24,24 @@
     <DefineConstants>$(DefineConstants);PARTNER_CHECK</DefineConstants>
   </PropertyGroup>
   <ItemGroup Condition="'$(Configuration)'=='Partner'">
-    <Compile Include="obj/partner-build/VerifiedHost.g.cs" />
-    <None Include="obj/partner-host/GardenDesk.exe;obj/partner-host/GardenDesk.dll;obj/partner-host/GardenDesk.deps.json;obj/partner-host/GardenDesk.runtimeconfig.json" Link="partner/%(Filename)%(Extension)" CopyToOutputDirectory="Always" />
+    <Compile Include="obj/partner-build/VerifiedHost.g.cs"/>
+    <None Include="obj/partner-host/GardenDesk.exe;obj/partner-host/GardenDesk.dll;obj/partner-host/GardenDesk.deps.json;obj/partner-host/GardenDesk.runtimeconfig.json" Link="partner/%(Filename)%(Extension)" CopyToOutputDirectory="Always"/>
   </ItemGroup>
   <ItemGroup>
-    <Compile Remove="test/**/*.cs" />
+    <Compile Remove="test/**/*.cs"/>
     <!-- The diagnostic CLI exercises the same WPF partial classes as the desktop app. -->
-    <Compile Include="test/checks/*.cs" />
-    <None Update="LICENSE;NOTICE.md;NOTICE-MIT.txt" CopyToOutputDirectory="PreserveNewest" />
-    <None Update="test/kdbx/THIRD_PARTY_NOTICES.md" TargetPath="THIRD_PARTY_NOTICES.md" CopyToOutputDirectory="PreserveNewest" />
-    <Compile Include="test/desktop/DesktopTarget.cs" Link="Desktop/DesktopTarget.cs" />
-    <Compile Include="test/desktop/MusicAccessibility.cs" Link="Desktop/MusicAccessibility.cs" />
-    <Compile Include="test/desktop/VideoSuggestionSession.cs" Link="Desktop/VideoSuggestionSession.cs" />
-    <Compile Include="test/qq/QqNotice.cs" Link="Desktop/TrialNotice.cs" />
-    <Compile Include="obj/kdbx-check/VaultDigest.g.cs" />
-    <None Include="obj/kdbx-check/Entryleaf.Vault.exe" Link="Entryleaf.Vault.exe" CopyToOutputDirectory="Always" />
+    <Compile Include="test/checks/*.cs"/>
+    <None Update="LICENSE;NOTICE.md;NOTICE-MIT.txt" CopyToOutputDirectory="PreserveNewest"/>
+    <None Update="test/kdbx/THIRD_PARTY_NOTICES.md" TargetPath="THIRD_PARTY_NOTICES.md" CopyToOutputDirectory="PreserveNewest"/>
+    <Compile Include="test/desktop/DesktopTarget.cs" Link="Desktop/DesktopTarget.cs"/>
+    <Compile Include="test/desktop/MusicAccessibility.cs" Link="Desktop/MusicAccessibility.cs"/>
+    <Compile Include="test/desktop/VideoSuggestionSession.cs" Link="Desktop/VideoSuggestionSession.cs"/>
+    <Compile Include="test/qq/QqNotice.cs" Link="Desktop/TrialNotice.cs"/>
+    <Compile Include="obj/kdbx-check/VaultDigest.g.cs"/>
+    <None Include="obj/kdbx-check/Entryleaf.Vault.exe" Link="Entryleaf.Vault.exe" CopyToOutputDirectory="Always"/>
   </ItemGroup>
   <!-- Generate the digest before WPF's temporary assembly. Both compilations use it. -->
   <Target Name="BuildDemoVault" BeforeTargets="PrepareForBuild" Condition="'$(MSBuildProjectFile)' == 'Entryleaf.csproj'">
-    <Exec WorkingDirectory="$(MSBuildProjectDirectory)" Command="pwsh -NoProfile -File test/kdbx/check.ps1 -BuildVault" />
+    <Exec WorkingDirectory="$(MSBuildProjectDirectory)" Command="pwsh -NoProfile -File test/kdbx/check.ps1 -BuildVault"/>
   </Target>
 </Project>
