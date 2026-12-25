@@ -2,6 +2,8 @@ name: Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
   workflow_dispatch:
@@ -13,10 +15,28 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 jobs:
+  release-please:
+    name: Release Please
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - name: Run Release Please
+        id: release
+        uses: googleapis/release-please-action@v4
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
   release-windows:
     name: Build & Publish Windows x64 Installer
+    needs: [release-please]
+    if: ${{ always() && (needs.release-please.outputs.release_created == 'true' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')) }}
     runs-on: windows-latest
     defaults:
       run:
@@ -24,6 +44,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name || github.ref }}
 
       - name: Resolve release version
         id: meta
@@ -31,8 +53,11 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_TAG: ${{ inputs.tag }}
           REF_NAME: ${{ github.ref_name }}
+          RP_TAG: ${{ needs.release-please.outputs.tag_name }}
         run: |
-          $tag = if ($env:EVENT_NAME -eq 'workflow_dispatch') { $env:INPUT_TAG } else { $env:REF_NAME }
+          $tag = if ($env:RP_TAG) { $env:RP_TAG }
+                 elseif ($env:EVENT_NAME -eq 'workflow_dispatch') { $env:INPUT_TAG }
+                 else { $env:REF_NAME }
           if ($tag -notmatch '^v(\d+\.\d+\.\d+)([\-+].+)?$') {
             throw "Tag '$tag' must follow semantic versioning like v0.2.0 or v0.2.0-preview.1"
           }
@@ -55,6 +80,15 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Cache Windows SDK & Go toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            obj/windows-sdk
+            obj/kdbx-check/go1.26.12.windows-amd64.zip
+            obj/kdbx-check/packages
+          key: windows-toolchains-${{ hashFiles('verify-windows-sdk.ps1', 'test/kdbx/check.ps1', 'test/kdbx/go.sum') }}
+
       - name: Verify pinned Windows SDK reference pack
         run: pwsh -NoProfile -File .\verify-windows-sdk.ps1 -Prepare
 
@@ -63,11 +97,11 @@ jobs:
 
       - name: Generate synthetic test fixtures & run pre-release checks
         run: |
-          node fixtures.mjs
-          node invalid-fixture.mjs
-          node browser-fixtures.mjs
-          node browser-fixtures.mjs --quoted
-          node browser-fixtures.mjs --batch
+          if (!(Test-Path .\garden.synthetic.csv)) { node fixtures.mjs }
+          if (!(Test-Path .\invalid.synthetic.csv)) { node invalid-fixture.mjs }
+          if (!(Test-Path .\samples\chrome.demo.csv)) { node browser-fixtures.mjs }
+          if (!(Test-Path .\samples\quoted\chrome.demo.csv)) { node browser-fixtures.mjs --quoted }
+          if (!(Test-Path .\samples\batch\chrome.batch.csv)) { node browser-fixtures.mjs --batch }
           dotnet restore Entryleaf.csproj --source .\obj\windows-sdk --packages .\obj\local-packages
           dotnet build Entryleaf.csproj -c Release --no-restore -p:UseSharedCompilation=false
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -92,7 +126,6 @@ jobs:
             -p:Version="$version" -p:FileVersion="$fileVersion" -p:AssemblyVersion="$fileVersion" `
             -p:RestoreSources="$sources" -p:UseSharedCompilation=false -o .\bin\publish\win-x64
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # Remove PDB debug symbols from end-user distribution packages.
           Get-ChildItem .\bin\publish\win-x64 -Filter *.pdb | Remove-Item -Force
           foreach ($req in 'Entryleaf.exe', 'Entryleaf.Vault.exe', 'LICENSE', 'NOTICE.md', 'THIRD_PARTY_NOTICES.md') {
             if (!(Test-Path (Join-Path .\bin\publish\win-x64 $req))) { throw "Missing published file: $req" }
@@ -128,7 +161,7 @@ jobs:
           [IO.File]::WriteAllText("$PWD\dist\SHA256SUMS.txt", ($sums -join "`n") + "`n", (New-Object Text.UTF8Encoding($false)))
           Get-Content .\dist\SHA256SUMS.txt
 
-      - name: Publish GitHub Release
+      - name: Upload Windows assets to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

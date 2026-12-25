@@ -60,7 +60,7 @@ Entryleaf 严格遵守透明的安全边界（详见 [SECURITY.md](SECURITY.md) 
 - `Entryleaf-<version>-win-x64-portable.zip`：绿色免安装便携压缩包
 - `SHA256SUMS.txt`：发布产物 SHA-256 校验摘要
 
-> 推送形如 `v0.2.0` 或 `v0.2.0-preview.1` 的语义化标签（或在 GitHub Actions 手动运行 `Release` 工作流）即会自动运行测试、编译自包含应用与 Windows 安装包并发布到 GitHub Releases。
+> 本项目使用 **Release Please** 自动管理版本与 `CHANGELOG.md`：按 Conventional Commits（`feat:` / `fix:`）推送到 `main` 后会自动维护 Release PR，合并该 PR 即自动打标并构建上传上述 Windows 安装包与便携包；也支持直接推送 `v*` 标签或手动运行 `Release` 工作流触发发版。
 
 ### 从源码构建与运行
 
