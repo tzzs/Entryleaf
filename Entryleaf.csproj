@@ -6,6 +6,9 @@
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <ContinuousIntegrationBuild Condition="'$(Configuration)' == 'Release'">true</ContinuousIntegrationBuild>
     <PathMap Condition="'$(Configuration)' == 'Release'">$(MSBuildProjectDirectory)=/_/Entryleaf</PathMap>
+    <!-- Match the offline source bundle. Bind the reviewed commit in the SBOM
+         and release gate, not in a checkout-dependent debug identifier. -->
+    <EnableSourceControlManagerQueries Condition="'$(Configuration)' == 'Release' and '$(SelfContained)' == 'true'">false</EnableSourceControlManagerQueries>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <TargetFramework>net10.0-windows10.0.22000.0</TargetFramework>
     <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
