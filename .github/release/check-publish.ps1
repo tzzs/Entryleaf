@@ -1,10 +1,25 @@
-param([switch]$RequireApproval, [switch]$VerifyRebuild)
+[CmdletBinding(DefaultParameterSetName='Build')]
+param(
+    [Parameter(Mandatory,ParameterSetName='Approve')][switch]$RequireApproval,
+    [Parameter(Mandatory,ParameterSetName='Rebuild')][switch]$VerifyRebuild,
+    [Parameter(Mandatory,ParameterSetName='Compare')][string]$Directory,
+    [Parameter(Mandatory,ParameterSetName='Compare')][ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$ExpectedSha256
+)
 $ErrorActionPreference = 'Stop'
-$dir = (Resolve-Path "$PSScriptRoot\..\..\bin\publish\win-x64").Path
+$compare = $PSCmdlet.ParameterSetName -eq 'Compare'
+if (!$compare) { $Directory = "$PSScriptRoot\..\..\bin\publish\win-x64" }
+$root = Get-Item -LiteralPath $Directory -Force
+if ($root.PSProvider.Name -ne 'FileSystem' -or !$root.PSIsContainer -or
+    ($root.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Expected a plain application directory' }
+$dir = $root.FullName
 $files = [Collections.Generic.SortedDictionary[string,string]]::new([StringComparer]::Ordinal)
 foreach ($item in Get-ChildItem -LiteralPath $dir -Recurse -Force) {
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked publish input' }
-    if ($item.PSIsContainer -or $item.Extension -eq '.pdb') { continue }
+    if ($item.PSIsContainer) { continue }
+    if ($item.Extension -eq '.pdb') {
+        if ($compare -or $VerifyRebuild) { throw 'Debug symbol in packaged application' }
+        continue
+    }
     if ($item.Name -like 'Entryleaf.StorageChecks*' -or
         $item.Extension -in '.vault','.kdbx','.elbackup','.dpapi','.pending','.csv','.pfx','.key','.log','.tmp','.bak') {
         throw 'Unexpected private or temporary file in publish output'
@@ -16,14 +31,19 @@ foreach ($name in 'Entryleaf.exe','Entryleaf.dll','Entryleaf.Vault.exe','LICENSE
     'licenses/Microsoft.WindowsDesktop.App.Runtime.win-x64-LICENSE') {
     if (!$files.ContainsKey($name)) { throw "Missing $name" }
 }
+$lines = foreach ($file in $files.GetEnumerator()) { "$($file.Value)  $($file.Key)" }
+$bytes = [Text.Encoding]::UTF8.GetBytes([string]::Join([char]10, [string[]]$lines))
+$digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+if ($compare) {
+    if ($digest -ine $ExpectedSha256) { throw 'Application differs from the expected file inventory' }
+    Write-Host "Verified $($files.Count) application files. No code executed."
+    return $digest
+}
 $app = [IO.File]::ReadAllBytes((Join-Path $dir 'Entryleaf.dll'))
 if ([Text.Encoding]::ASCII.GetString($app).Contains('StorageCheckpoint') -or
     [Text.Encoding]::Unicode.GetString($app).Contains('SIMULATED_DISK_FULL')) {
     throw 'Storage fault injection present in app'
 }
-$lines = foreach ($file in $files.GetEnumerator()) { "$($file.Value)  $($file.Key)" }
-$bytes = [Text.Encoding]::UTF8.GetBytes([string]::Join([char]10, [string[]]$lines))
-$digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
 $manifest = "$PSScriptRoot\..\..\obj\reviewed-files.json"
 if ($VerifyRebuild) {
     $reviewed = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json -AsHashtable
