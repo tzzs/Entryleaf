@@ -87,8 +87,14 @@ jobs:
           REVIEWED_PAYLOAD_SHA256: ${{ vars.REVIEWED_PAYLOAD_SHA256 }}
         run: |
           $commit = git rev-parse --verify HEAD
-          if ($LASTEXITCODE -or $commit -cnotmatch '^[0-9a-f]{40}$' -or $commit -cne $env:REVIEWED_COMMIT) {
+          if ($LASTEXITCODE -or $commit -cnotmatch '^[0-9a-f]{40}$' -or
+              $commit -cne $env:REVIEWED_COMMIT -or $commit -cne $env:GITHUB_SHA) {
             throw 'Missing or stale password-release approval for this commit'
+          }
+          $sourceVersion = (Get-Content -LiteralPath .\package.json -Raw | ConvertFrom-Json).version
+          $appVersion = ([xml](Get-Content -LiteralPath .\Entryleaf.csproj -Raw)).SelectSingleNode('/Project/PropertyGroup/Version').InnerText
+          if ($sourceVersion -cne '${{ steps.meta.outputs.version }}' -or $sourceVersion -cne $appVersion) {
+            throw 'Release tag and reviewed source versions differ'
           }
           if (!$env:ENTRYLEAF_PUBLISHER -or $env:ENTRYLEAF_PUBLISHER -match '[\r\n]' -or
               $env:REVIEWED_PAYLOAD_SHA256 -notmatch '\A[a-f0-9]{64}\z') {
@@ -168,9 +174,8 @@ jobs:
           $version = '${{ steps.meta.outputs.version }}'
           dotnet publish Entryleaf.csproj -c Release -r win-x64 --self-contained true --no-restore `
             -p:Version="$version" `
-            -p:UseSharedCompilation=false -o .\bin\publish\win-x64
+            -p:UseSharedCompilation=false -p:CopyOutputSymbolsToPublishDirectory=false -o .\bin\publish\win-x64
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-ChildItem .\bin\publish\win-x64 -Filter *.pdb | Remove-Item -Force
           foreach ($req in 'Entryleaf.exe', 'Entryleaf.Vault.exe', 'LICENSE', 'NOTICE.md', 'THIRD_PARTY_NOTICES.md') {
             if (!(Test-Path (Join-Path .\bin\publish\win-x64 $req))) { throw "Missing published file: $req" }
           }
@@ -207,9 +212,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet publish Entryleaf.csproj -c Release -r win-x64 --self-contained true --no-restore `
             -p:Version="$version" `
-            -p:UseSignedVault=true -p:UseSharedCompilation=false -o .\bin\publish\win-x64
+            -p:UseSignedVault=true -p:UseSharedCompilation=false -p:CopyOutputSymbolsToPublishDirectory=false -o .\bin\publish\win-x64
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-ChildItem .\bin\publish\win-x64 -Filter *.pdb | Remove-Item -Force
           foreach ($req in 'Entryleaf.exe', 'Entryleaf.Vault.exe', 'LICENSE', 'NOTICE.md', 'THIRD_PARTY_NOTICES.md') {
             if (!(Test-Path (Join-Path .\bin\publish\win-x64 $req))) { throw "Missing published file: $req" }
           }
@@ -255,7 +259,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $zipPath = ".\dist\Entryleaf-$version-win-x64-portable.zip"
-          Compress-Archive -Path .\bin\publish\win-x64\* -DestinationPath $zipPath -CompressionLevel Optimal -Force
+          [IO.Compression.ZipFile]::CreateFromDirectory("$PWD\bin\publish\win-x64", (Join-Path $PWD $zipPath), 'Optimal', $false)
 
           $setupPath = ".\dist\Entryleaf-$version-win-x64-setup.exe"
           if (!(Test-Path -LiteralPath $setupPath) -or !(Test-Path -LiteralPath $zipPath)) {
@@ -295,12 +299,21 @@ jobs:
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
 
-      - name: Verify the signed catalog before upload
+      - name: Verify all signed assets and test the exact installer before upload
         run: |
-          .\.github\release\verify-signature.ps1 -Path .\Entryleaf.cat
-          if ((Test-FileCatalog -Path .\dist -CatalogFilePath .\Entryleaf.cat) -ne 'Valid') {
-            throw 'Release assets differ from signed catalog'
-          }
+          $version = '${{ steps.meta.outputs.version }}'
+          $catalog = (Get-FileHash -LiteralPath .\Entryleaf.cat).Hash
+          $package = @{ Assets = '.\dist'; Catalog = '.\Entryleaf.cat'; Version = $version; Commit = $env:REVIEWED_COMMIT; ExpectedCatalogSha256 = $catalog }
+          $digest = .\.github\release\verify-distribution.ps1 @package
+          $null = .\.github\release\check-publish.ps1 -Directory .\bin\publish\win-x64 -ExpectedSha256 $digest
+          $setup = Get-FileHash -LiteralPath ".\dist\Entryleaf-$version-win-x64-setup.exe"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path -LiteralPath $iscc)) { $iscc = (Get-Command ISCC.exe).Source }
+          pwsh -NoProfile -File .\test\release\check-installer.ps1 -Compiler $iscc -Hosted -PackageVersion $version -SetupSha256 $setup.Hash
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $null = .\.github\release\verify-distribution.ps1 @package
+          "CATALOG_SHA256=$catalog" >> $env:GITHUB_ENV
+          "SIGNED_PAYLOAD_SHA256=$digest" >> $env:GITHUB_ENV
 
       - name: Upload Windows assets to GitHub Release
         env:
@@ -341,3 +354,22 @@ jobs:
             & gh @cmd
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Download and verify the five release files without running the download
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = '${{ steps.meta.outputs.tag }}'
+          $version = $tag.Substring(1)
+          $root = [IO.Directory]::CreateTempSubdirectory('Entryleaf-download-').FullName
+          $assets = [IO.Directory]::CreateDirectory("$root\assets").FullName
+          gh release download $tag --dir $root --pattern Entryleaf.cat
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $patterns = @('--pattern', "Entryleaf-$version-win-x64-setup.exe", '--pattern', "Entryleaf-$version-win-x64-portable.zip",
+                        '--pattern', 'Entryleaf.cdx.json', '--pattern', 'SHA256SUMS.txt')
+          gh release download $tag --dir $assets @patterns
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $package = @{ Assets = $assets; Catalog = "$root\Entryleaf.cat"; Version = $version; Commit = $env:REVIEWED_COMMIT; ExpectedCatalogSha256 = $env:CATALOG_SHA256 }
+          $digest = .\.github\release\verify-distribution.ps1 @package
+          if ($digest -cne $env:SIGNED_PAYLOAD_SHA256) { throw 'Downloaded payload differs from the tested package' }
+          "Verified $tag for $env:REVIEWED_COMMIT, catalog SHA256 $env:CATALOG_SHA256, signed application SHA256 $digest" >> $env:GITHUB_STEP_SUMMARY

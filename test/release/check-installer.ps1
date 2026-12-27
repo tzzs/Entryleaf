@@ -1,10 +1,18 @@
 # Run after a self-contained publish. Use real registration only on a disposable hosted VM.
-param([Parameter(Mandatory)][string]$Compiler, [switch]$Hosted)
+param(
+    [Parameter(Mandatory)][string]$Compiler,
+    [switch]$Hosted,
+    [ValidatePattern('\A[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?\z')][string]$PackageVersion,
+    [ValidatePattern('\A[A-Fa-f0-9]{64}\z')][string]$SetupSha256
+)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($Hosted -and ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
     $env:RUNNER_OS -ne 'Windows')) { throw 'Full installer checks require a disposable hosted Windows runner' }
 if (!$IsWindows) { throw 'Windows required' }
+if ([bool]$PackageVersion -ne [bool]$SetupSha256 -or ($PackageVersion -and !$Hosted)) {
+    throw 'A packaged setup and its digest can only be tested together on a disposable hosted VM'
+}
 Set-Location -LiteralPath "$PSScriptRoot\..\.."
 $compilerPath = (Resolve-Path -LiteralPath $Compiler).Path
 $app = (Resolve-Path -LiteralPath '.\bin\publish\win-x64').Path
@@ -13,13 +21,24 @@ Write-Host "Installer test directory $root"
 $previous = Join-Path $root 'previous'
 $target = Join-Path $root 'installed'
 $old = '0.0.0-test.1'
-$new = '0.0.0-test.2'
+$new = if ($PackageVersion) { $PackageVersion } else { '0.0.0-test.2' }
+if ($new -eq $old) { throw 'Choose a different installer test version' }
+if ($PackageVersion) {
+    $file = "Entryleaf-$new-win-x64-setup.exe"
+    $setup = Get-Item -LiteralPath (Join-Path '.\dist' $file)
+    if ($setup.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected installer link' }
+    $copyPath = Join-Path $root $file
+    [IO.File]::Copy($setup.FullName, $copyPath, $false)
+    if ((Get-FileHash -LiteralPath $copyPath).Hash -ine $SetupSha256) { throw 'Packaged installer changed' }
+    Write-Host "Using packaged installer $file SHA256 $SetupSha256"
+}
 dotnet publish Entryleaf.csproj -c Release -r win-x64 --self-contained true --no-restore "-p:Version=$old" -p:UseSharedCompilation=false -o $previous
 if ($LASTEXITCODE) { throw 'Cannot build comparison application' }
 if ((Get-FileHash "$previous\Entryleaf.dll").Hash -eq (Get-FileHash "$app\Entryleaf.dll").Hash) {
     throw 'Upgrade requires two different builds'
 }
 foreach ($version in $old,$new) {
+    if ($PackageVersion -and $version -eq $new) { continue }
     $source = if ($version -eq $old) { $previous } else { $app }
     $options = @('/Q', "/DAppVersion=$version", "/DSourceDir=$source", "/DOutputDir=$root")
     if (!$Hosted) { $options += '/DIsolatedInstallCheck=1' }

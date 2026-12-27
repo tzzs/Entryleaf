@@ -126,23 +126,28 @@ jobs:
         id: publish
         run: |
           dotnet publish Entryleaf.csproj -c Release -r win-x64 --self-contained true --no-restore `
-            -p:UseSharedCompilation=false -o .\bin\publish\win-x64
+            -p:UseSharedCompilation=false -p:CopyOutputSymbolsToPublishDirectory=false -o .\bin\publish\win-x64
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet .\bin\publish\win-x64\Entryleaf.dll --check-release-files
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $digest = .\.github\release\check-publish.ps1
+          $null = .\.github\release\check-publish.ps1 -Directory .\bin\publish\win-x64 -ExpectedSha256 $digest
           "payload=$digest" >> $env:GITHUB_OUTPUT
           pwsh -NoProfile -File .\.github\release\audit-go.ps1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\.github\release\new-sbom.ps1 -Commit (git rev-parse HEAD)
+          pwsh -NoProfile -File .\test\release\check-artifacts.ps1 -ExpectedSha256 $digest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (!(Test-Path -LiteralPath $iscc)) { $iscc = (Get-Command ISCC.exe).Source }
           $args = @('/DAppVersion=0.0.0-ci', '/DSourceDir=..\bin\publish\win-x64', '/DOutputDir=..\dist')
           if (Test-Path (Join-Path (Split-Path $iscc) 'Languages\ChineseSimplified.isl')) { $args += '/DHasZhCN=1' }
           & $iscc @args .\installer\Entryleaf.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-ChildItem .\dist\*.exe | Select-Object Name, Length
-          pwsh -NoProfile -File .\test\release\check-installer.ps1 -Compiler $iscc -Hosted
+          $setup = Get-FileHash -LiteralPath .\dist\Entryleaf-0.0.0-ci-win-x64-setup.exe
+          pwsh -NoProfile -File .\test\release\check-installer.ps1 -Compiler $iscc -Hosted -PackageVersion 0.0.0-ci -SetupSha256 $setup.Hash
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "Tested checkout $(git rev-parse HEAD), unsigned payload SHA256 $digest" >> $env:GITHUB_STEP_SUMMARY
 
   verify-recovery:
     name: Restore and rebuild on a fresh Windows VM
@@ -191,9 +196,11 @@ jobs:
         env:
           EXPECTED_PAYLOAD: ${{ needs.build-and-verify.outputs.payload }}
         run: |
-          dotnet publish Entryleaf.csproj -c Release -r win-x64 --self-contained true --no-restore -p:UseSharedCompilation=false -o .\bin\publish\win-x64
+          dotnet publish Entryleaf.csproj -c Release -r win-x64 --self-contained true --no-restore -p:UseSharedCompilation=false -p:CopyOutputSymbolsToPublishDirectory=false -o .\bin\publish\win-x64
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $null = .\.github\release\check-publish.ps1 -Directory .\bin\publish\win-x64 -ExpectedSha256 $env:EXPECTED_PAYLOAD
           dotnet .\bin\publish\win-x64\Entryleaf.dll --check-release-files
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $digest = .\.github\release\check-publish.ps1
           if ($digest -cnotmatch '^[0-9A-F]{64}$' -or $digest -cne $env:EXPECTED_PAYLOAD) { throw 'Independent rebuild mismatch' }
+          "Rebuilt checkout $(git rev-parse HEAD), matching unsigned payload SHA256 $digest" >> $env:GITHUB_STEP_SUMMARY

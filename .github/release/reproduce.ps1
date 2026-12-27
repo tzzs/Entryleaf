@@ -69,6 +69,7 @@ try {
         dotnet "$app\Entryleaf.dll" $test
     }
     & "$PSScriptRoot\new-sbom.ps1" -Commit $Commit.ToLowerInvariant()
+    pwsh -NoProfile -File .\test\release\check-artifacts.ps1 -ExpectedSha256 $digest
     $null = & "$PSScriptRoot\check-publish.ps1" -Directory $app -ExpectedSha256 $digest
 } finally {
     if ([IO.File]::ReadAllText($pinPath) -ceq $pin) { [IO.File]::Delete($pinPath) }

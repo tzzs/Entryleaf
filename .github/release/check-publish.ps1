@@ -17,7 +17,7 @@ foreach ($item in Get-ChildItem -LiteralPath $dir -Recurse -Force) {
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked publish input' }
     if ($item.PSIsContainer) { continue }
     if ($item.Extension -eq '.pdb') {
-        if ($compare -or $VerifyRebuild) { throw 'Debug symbol in packaged application' }
+        if ($compare -or $VerifyRebuild -or $RequireApproval) { throw 'Debug symbol in packaged application' }
         continue
     }
     if ($item.Name -like 'Entryleaf.StorageChecks*' -or
