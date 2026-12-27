@@ -9,7 +9,7 @@
 
 [Releases 下载安装包](https://github.com/tzzs/Entryleaf/releases) · [Chrome / Edge 迁移说明](BROWSER-TRANSFER.md) · [安全与威胁模型](SECURITY.md) · [本地验收记录](ACCEPTANCE.md) · [许可说明](NOTICE.md)
 
-> **当前仅供合成数据测试，请勿存放真实凭据。** 个人库已在[离线 Windows 11 虚拟机](ACCEPTANCE.md)验证跨账户恢复、系统锁屏、磁盘满、意外重启和安装中断。仍需独立安全评审、独立复现构建和[签名发行验收](.github/release/README.md)。已发布的 `v0.1.0-preview.1` 压缩包仅包含合成数据演示。
+> **当前仅供合成数据测试，请勿存放真实凭据。** 个人库已在[离线 Windows 11 虚拟机](ACCEPTANCE.md)验证跨账户恢复、系统锁屏、磁盘满、意外重启和安装中断。仍需[独立安全评审与复现构建](.github/release/REVIEW.md)。个人从源码构建无需购买签名证书。公开发行另须通过[签名和下载验收](.github/release/README.md)。已发布的 `v0.1.0-preview.1` 压缩包仅包含合成数据演示。
 
 ---
 
@@ -52,13 +52,19 @@ Entryleaf 严格遵守透明的安全边界（详见 [SECURITY.md](SECURITY.md) 
 - PowerShell 7（`pwsh`）
 - Node.js 22+（用于样本生成、解析器测试和加密备份互操作验证）
 
-### 直接安装（推荐）
+### 核对候选版本
 
-前往 [GitHub Releases](https://github.com/tzzs/Entryleaf/releases) 下载对应版本的 Windows x64 自包含安装包或便携包（无需额外安装 .NET 10 运行时）：
+审核新版本时请先按[个人构建与独立评审](.github/release/REVIEW.md)在干净副本中复现。`reproduce.ps1` 会校验依赖，并用合成数据验证保存、恢复、导入和发布目录。审核记录应标注完整提交 ID 和未签名目录摘要。
+
+### 安装已签名的发行版
+
+正式签名版发布后，请从 [GitHub Releases](https://github.com/tzzs/Entryleaf/releases) 下载同一版本的五份文件，执行[下载后复核](.github/release/README.md#下载后复核)再使用。Windows x64 自包含版无需另装 .NET 10 运行时。
 
 - `Entryleaf-<version>-win-x64-setup.exe`：Windows 安装程序（Inno Setup，默认安装到受保护的 `Program Files\Entryleaf`，安装完成后自动以非管理员标准用户身份启动）
 - `Entryleaf-<version>-win-x64-portable.zip`：绿色免安装便携压缩包
 - `SHA256SUMS.txt`：发布产物 SHA-256 校验摘要
+- `Entryleaf.cdx.json` 包含来源提交、依赖及文件清单
+- `Entryleaf.cat` 是覆盖上述四个文件的签名目录
 
 > Release Please 管理版本和源码标签。Windows 安装包与便携包须另行通过[受保护的发布流程](.github/release/README.md)。请核验发布者、时间戳及签名目录 `Entryleaf.cat`，并检查软件物料清单 `Entryleaf.cdx.json`。旧预览版可能没有这些文件。
 

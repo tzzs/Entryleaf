@@ -4,31 +4,20 @@
 
 ## 独立构建与复验
 
-由另一位审核人在独立的 Windows x64 环境复现候选版。使用全新检出，检出前设 `core.autocrlf=false`，不要复用构建缓存。使用 PowerShell 7.4+、.NET SDK 10.0.405 和普通桌面账户。在仓库根目录执行，`$tag` 换成候选标签。任何失败都应暂停放行。
+本地自用的源码构建无需购买公开信任签名。先按[个人构建与独立评审](REVIEW.md)使用可信源码、合成账号和独立的 Windows x64 环境复核。脚本生成 `dist/local-build.json` 和 `dist/Entryleaf.cdx.json`。使用 `core.autocrlf=false` 检出，保持文件字节不变。自包含发布时不把本机 Git 签出信息写入调试标识，提交 ID 仍由物料清单和审批流程单独核对。
+
+正式发版另须核对同一提交、标签、源码版本和未签名目录摘要。审核人在干净仓库中按以下方式确认候选标签。不要使用待发版作业自己输出的值作为独立审批依据。
 
 ```powershell
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-$tag = 'v0.2.0'
-$commit = git rev-parse HEAD
-if ($commit -cne (git rev-parse "refs/tags/$tag^{commit}") -or (git status --porcelain)) { throw '检出不符' }
-dotnet new globaljson --sdk-version 10.0.405 --roll-forward disable
-pwsh -NoProfile -File .\verify-windows-sdk.ps1 -Prepare
-pwsh -NoProfile -File .\test\kdbx\check.ps1 -Prepare
-pwsh -NoProfile -File .\test\release\check-storage.ps1
-pwsh -NoProfile -File .\restore-publish.ps1
-dotnet publish Entryleaf.csproj -c Release -r win-x64 --self-contained true --no-restore "-p:Version=$($tag.Substring(1))" -p:UseSharedCompilation=false -o .\bin\publish\win-x64
-$dll = '.\bin\publish\win-x64\Entryleaf.dll'
-foreach ($test in '--check-release-files','--check-personal-vault','--test-import','--check-browser-import') {
-    dotnet $dll $test
-}
-$commit
-.\.github\release\check-publish.ps1
-pwsh -NoProfile -File .\.github\release\audit-go.ps1
-.\.github\release\new-sbom.ps1 -Commit $commit
+$tag = (Read-Host '输入已核准的候选标签').Trim()
+if ($tag -cnotmatch '\Av[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?\z') { throw '标签格式错误' }
+$commit = git rev-parse --verify HEAD
+if ($commit -cne (git rev-parse "refs/tags/$tag^{commit}")) { throw '标签与审核提交不同' }
+if ((Get-Content -LiteralPath .\package.json -Raw | ConvertFrom-Json).version -cne $tag.Substring(1)) { throw '版本不符' }
+pwsh -NoProfile -File .\.github\release\reproduce.ps1 -Commit $commit
 ```
-
-对照同一标签另一次干净构建的提交和 `Unsigned payload SHA256`。摘要覆盖签名前的发布目录，排除 PDB。另查 `dist\Entryleaf.cdx.json` 的源码版本、依赖、许可和维护状态。记录两台机器的环境、摘要、[安全评审](../../SECURITY.md#发版前)、整改复核与实机结果。禁止用待发布作业自身输出代替独立复现证据。
 
 ## 自动检查的覆盖范围
 
@@ -77,7 +66,20 @@ Copy-Item -LiteralPath .\test\release\check-power.ps1 -Destination .\obj\power-d
 
 ## 签名和受保护环境
 
-在 GitHub 环境 `password-release` 限制可部署的分支和标签，设置独立审批人并禁止自审。Azure OIDC 联合身份限定到该仓库和环境，仅授予指定 Artifact Signing 证书配置的签名权限。以下变量由受信管理员配置。
+### 选择发布身份
+
+- [微软 Artifact Signing 资格](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart)目前要求公开信任的个人开发者位于美国或加拿大。中国大陆个人不符合这个选项的地域条件。私有信任或自签证书不能为普通下载者提供相同的发布者验证。无需为本地源码测试购买服务或导入根证书。
+- 开源项目可先核对 [SignPath Foundation 条件](https://signpath.org/terms)，包括开源许可证、持续维护、已有对应形式的发行版和公开文档。符合条件再[提交申请](https://signpath.org/apply)。基金会证书的发布者是基金会。请先确认项目、地区、目录签名和整套签名顺序能否被接受。
+- 如需以个人身份签署非商业开源发行版，可咨询 [Certum 的个人开源签名条件](https://support.certum.eu/en/code-signing-required-documents/)。先向官方确认目前是否接受中国大陆个人、可用的身份核验方式、费用、证书显示名称，以及对 EXE、DLL、CAT 和时间戳的支持，再决定是否购买。以上其他服务均未在本项目中接入或验证。
+- 身份核验由申请人在服务商官网完成。不得通过 PR、聊天或仓库提交证件、口令、令牌或私钥。更换签名服务需要改造并复验签名步骤，不能把其他服务的账号直接写入 Azure 变量。
+
+### 配置发布流程
+
+当前自动发布仅接入 Azure Artifact Signing。以下操作由有权限的维护者在公开发行前完成。
+
+1. 先在 GitHub 保护主分支和版本标签。要求独立评审和两项 Windows 检查。选择 [Settings → Environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)，新建 `password-release`，设置可信的 Required reviewers，勾选 Prevent self-review，关闭管理员绕过。限制为已保护的 `main` 和受保护的版本标签，按实际使用的触发方式收紧范围。
+2. 符合资格时，在 Azure 通过公开信任身份核验后建立签名账户与证书配置。按[实际 GitHub OIDC 声明](https://docs.github.com/en/actions/reference/security/oidc)把联合身份限定到此仓库和环境，仅授权签署指定证书配置。不要将长期密钥上传 GitHub。
+3. 在该环境设置下列变量。每次更换提交都要重新评审并独立计算未签名目录摘要。工作流提交、已审核的主分支 CI 提交、标签指向的提交须一致。PR 临时合并提交不能替代这些检查。
 
 | 环境变量 | 来源 |
 | --- | --- |
@@ -86,27 +88,23 @@ Copy-Item -LiteralPath .\test\release\check-power.ps1 -Destination .\obj\power-d
 | `ENTRYLEAF_PUBLISHER` | 预先核准的完整证书主题，大小写须一致 |
 | `REVIEWED_COMMIT`、`REVIEWED_PAYLOAD_SHA256` | 本次审核批准的 40 位小写提交 ID 和 64 位未签名构建摘要 |
 
-审批通过后工作流先签 `Entryleaf.Vault.exe`，再重建主程序绑定其新摘要，签署主程序、安装包和目录文件。工作流校验签名、时间戳、组件摘要和文件集合。人工检查结果须由审批人核实，流水线不会代为验证。
+审批后，工作流先签 `Entryleaf.Vault.exe`，重建主程序以绑定新摘要，再签署主程序、安装包和目录文件。上传前验证五份文件及时间戳，并用待上传的安装包测试升级中断、修复和回退。上传后重新下载五份文件核对。人工验收须由审批人核实。如上传后的复核失败，附件可能已公开，应立即暂停分发，保存证据、调查并通知受影响用户。不要把失败的版本标为可用。
 
 ## 下载后复核
 
-从可信的已审核源码运行脚本。将同版安装包、便携 ZIP、`Entryleaf.cdx.json`、`SHA256SUMS.txt` 单独放进 `.\review\assets`，将 `Entryleaf.cat` 放在 `.\review`。从独立受信渠道取得完整发布者主题并设置 `$env:ENTRYLEAF_PUBLISHER`。先验证签名目录与载荷，再解包至全新位置。
+在受信任、已审核的源码目录中运行。将同版安装包、便携 ZIP、`Entryleaf.cdx.json`、`SHA256SUMS.txt` 单独放进 `.\review\assets`，将 `Entryleaf.cat` 放在 `.\review`。从独立可信渠道取得核准的完整发布者主题、版本、提交和目录文件摘要。不要从待验证安装包本身取发布者作为预期值。
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$assets = '.\review\assets'
-$cat = '.\review\Entryleaf.cat'
-$verify = '.\.github\release\verify-signature.ps1'
-& $verify -Path $cat
-if ((Test-FileCatalog -CatalogFilePath $cat -Path $assets) -ne 'Valid') { throw '文件与签名目录不符' }
-$version = '0.2.0'  # 换成核准标签去掉 v 后的版本
-& $verify -Path "$assets\Entryleaf-$version-win-x64-setup.exe"
-$dir = ".\review\unpacked-$version"
-if (Test-Path -LiteralPath $dir) { throw '请使用全新解包目录' }
-Expand-Archive -LiteralPath "$assets\Entryleaf-$version-win-x64-portable.zip" -DestinationPath $dir
-& $verify -Path "$dir\Entryleaf.exe","$dir\Entryleaf.dll","$dir\Entryleaf.Vault.exe"
-dotnet "$dir\Entryleaf.dll" --check-release-files
-if ($LASTEXITCODE) { throw '配套组件摘要不匹配' }
+$env:ENTRYLEAF_PUBLISHER = Read-Host '输入批准的完整发布者主题'
+$params = @{
+    Assets = '.\review\assets'
+    Catalog = '.\review\Entryleaf.cat'
+    Commit = (Read-Host '输入已核准的 40 位提交 ID').Trim()
+    Version = (Read-Host '输入不含 v 的版本号').Trim()
+    ExpectedCatalogSha256 = (Read-Host '输入独立核实的 64 位目录文件 SHA-256').Trim()
+}
+$digest = .\.github\release\verify-distribution.ps1 @params
 ```
 
-便携 ZIP 由签名目录覆盖。还需对照 SBOM 中的提交、版本和文件摘要，核对安装后的三个二进制与解包版一致。验证失败时停止分发，保留失败证据并复查同一候选版本。
+脚本只校验，不启动下载的程序。校验通过后如需核对解包版，解压至全新目录，再以 `check-publish.ps1 -Directory <目录> -ExpectedSha256 $digest` 逐项比对。签名后的摘要与签名前不同。安装版另需核对卸载器等安装器生成的文件。发生错误时停止安装并复核来源。

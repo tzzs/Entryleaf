@@ -2,7 +2,7 @@
 
 ## 2026-12-27 Windows 11 系统级复验（UTC）
 
-**个人库仍限合成数据。** 本轮验证的是本地未签名的候选代码。独立审核人还需在另一套环境中复现构建、复核安全性并确认对应提交，维护者还需完成[受保护的签名发布与下载复核](.github/release/README.md)。不要将这里的测试结果用于旧预览包。
+**个人库仍限合成数据。** 本轮验证的是本地未签名的候选代码。还需[独立审核人复现构建和复核安全性](.github/release/REVIEW.md)。公开发行另须完成[受保护的签名发布与下载复核](.github/release/README.md)。不要将这里的测试结果用于旧预览包。
 
 离线 VMware 客机为 Windows 11 专业版 x64 28000.1450，启用安全启动和虚拟 TPM 2.0，断开网络、主客机剪贴板、共享目录和拖放。使用两个独立普通账户 A、B 和一个临时系统检查账户。最后另用只做扫描的临时账户，在上述三者都注销后复查占用文件。全部密码及账号为测试值。基线提交为 `45e0dbb2b5ad9b306b58ac9923408cf101c701d9`，含本地未提交修改。两端用 .NET SDK 10.0.405、Go 1.26.12 和独立空目录编译。客机仅使用只读介质上的 151 个构建输入文件、固定工具链、依赖及校验清单。4 个 Windows 包的 SHA-512、签名与解包内容均已校验。409 个待签名文件的 SHA-256 逐一相同，目录摘要为 `3BD14B157D6C57CB177EFD1196186ABEEE8CB8AC230295BA865C2B22C2C75873`。这是同一操作者跨系统复现，仍须由独立审核人复核。
 
@@ -140,7 +140,7 @@ Windows 本机，开发版未打包。使用[操作指南](BROWSER-TRANSFER.md)�
 | 前台扩展流程 | 最新尝试在第一步遇到 [foreground=False](preview/compact-login/sessions/create.txt)。已取消测试中的主动激活，等待 10 秒仍不能确认前台即停止。未执行阶段分别标为 [未运行](preview/compact-login/sessions/open.txt) 和 [未运行](preview/compact-login/sessions/verify.txt)。新版聚焦搜索样式、星标按钮、详情到本站演示、单击填入、到期点击和恢复确认未获得最终实窗通过证据 |
 | 系统验证 | 只读可用性为 Available。模拟覆盖验证结果及 60 秒有效期。未使用真人 PIN 或生物识别，也未对 Windows 实际锁屏、讲述人或多显示器做验收 |
 
-运行目录为 `E:\workspaces\local-vault-bridge`。前四条无需用户让出前台，最后一条仅在空闲本地桌面运行。两种三进程验收都使用独立项目内合成库，拒绝启动 Windows 验证提示。
+运行目录为仓库根目录。前四条无需用户让出前台，最后一条仅在空闲本地桌面运行。两种三进程验收都使用独立项目内合成库，拒绝启动 Windows 验证提示。
 
 ```powershell
 dotnet build Entryleaf.csproj -c Release --no-restore -p:UseSharedCompilation=false
