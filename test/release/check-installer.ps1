@@ -57,12 +57,25 @@ foreach ($version in $old,$new,$bad,$badFinal) {
     if ($LASTEXITCODE) { throw 'Installer compilation failed' }
 }
 
-function Invoke-InstallerCheck([string]$Version, [string]$Step, [string]$BlockedFile) {
+$launcherFailures = [ordered]@{
+    digest = 'Final launcher digest mismatch. Launcher withheld.'
+    lock = 'Cannot obtain exclusive access to the staged launcher'
+    length = 'Unexpected staged launcher type or length'
+    disposition = 'Cannot safely hold the staged launcher'
+    conflict = 'Cannot safely publish verified launcher'
+}
+
+function Invoke-InstallerCheck([string]$Version, [string]$Step, [string]$BlockedFile, [string]$Fault) {
     $setup = Join-Path $root "Entryleaf-$Version-win-x64-setup.exe"
     $options = @('/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS',
         '/NOCLOSEAPPLICATIONS', '/NORESTARTAPPLICATIONS', "/DIR=""$target""", "/LOG=""$root\$Step.log""")
     if ($Hosted -and $Version -notin $bad,$badFinal) { $options += '/CURRENTUSER' }
+    if ($Version -eq $badFinal) {
+        if (!$launcherFailures.Contains($Fault)) { throw 'Missing isolated launcher test' }
+        $options += "/LauncherFault=$Fault"
+    }
     $process = Start-Process -FilePath $setup -ArgumentList $options -WindowStyle Hidden -Wait -PassThru
+    if ($process.ExitCode -isnot [int]) { throw "Missing Setup exit code during $Step" }
     if ($Version -eq $bad) {
         $log = Get-Content -LiteralPath "$root\$Step.log" -Raw
         if (!$process.ExitCode -or (Test-Path -LiteralPath "$target\Entryleaf.exe") -or
@@ -75,11 +88,23 @@ function Invoke-InstallerCheck([string]$Version, [string]$Step, [string]$Blocked
     } elseif ($Version -eq $badFinal) {
         $log = Get-Content -LiteralPath "$root\$Step.log" -Raw
         if ($process.ExitCode -ne 21 -or (Test-Path -LiteralPath "$target\Entryleaf.exe") -or
-            $log -notmatch 'Final launcher digest mismatch\. Withdrawing the installed launcher\.' -or
+            !$log.Contains($launcherFailures[$Fault]) -or
+            (Get-FileHash -LiteralPath "$target\Entryleaf.dll").Hash -cne (Get-FileHash -LiteralPath "$app\Entryleaf.dll").Hash -or
             $log -match 'Entryleaf installation verified') {
-            throw 'Final verification failed to withdraw the installed launcher'
+            throw "Launcher test did not fail safely during $Step"
         }
-        Write-Host 'PASS | final launcher mismatch, exit 21 and installed launcher withdrawn'
+        $pending = @(Get-ChildItem -LiteralPath $target -File -Force -Filter 'is-*.tmp' |
+            Where-Object { !$fragments.ContainsKey($_.FullName) })
+        $expectedPending = if ($Fault -in 'lock','length','disposition') { 1 } else { 0 }
+        if ($pending.Count -ne $expectedPending) { throw "Unexpected temporary files after $Step" }
+        foreach ($file in $pending) {
+            if ($file.Name -cnotmatch '^is-[A-F0-9]{10}\.tmp$' -or
+                ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                (Get-FileHash -LiteralPath $file.FullName).Hash -cne (Get-FileHash -LiteralPath "$app\Entryleaf.exe").Hash) {
+                throw "Unverified temporary file after $Step"
+            }
+        }
+        Write-Host "PASS | launcher failure ($Fault), exit 21, launcher withheld, installed DLL unchanged, exact temporary copies=$expectedPending"
     } elseif ($BlockedFile) {
         $expected = "Upgrade stopped before replacing files: $BlockedFile"
         if (!$process.ExitCode -or !(Select-String -LiteralPath "$root\$Step.log" -SimpleMatch $expected -Quiet)) {
@@ -219,7 +244,9 @@ function Assert-InstalledPayload([string]$Source, [string]$Step, [string]$Symbol
                 $appHost.Kill()
                 throw "Installed application timed out during $test after $Step"
             }
-            if ($appHost.ExitCode) { throw "Installed application failed during $test after $Step" }
+            if ($appHost.ExitCode -isnot [int] -or $appHost.ExitCode -ne 0) {
+                throw "Installed application failed or returned no exit code during $test after $Step"
+            }
         } finally { $appHost.Dispose() }
     }
     Assert-InstallerFixture $Step
@@ -270,10 +297,13 @@ Invoke-InstallerCheck $bad 'mismatched-launcher'
 Assert-InstallerFixture 'launcher rejected'
 Invoke-InstallerCheck $old 'repair'
 Assert-InstalledPayload $previous 'repair'
-Invoke-InstallerCheck $badFinal 'final-launcher'
-Assert-InstallerFixture 'final launcher mismatch'
-Invoke-InstallerCheck $old 'repair-final'
-Assert-InstalledPayload $previous 'repair after final mismatch'
+foreach ($fault in $launcherFailures.Keys) {
+    Invoke-InstallerCheck $badFinal "launcher-$fault" -Fault $fault
+    Assert-InstallerFixture "launcher failure ($fault)"
+    # Reinstall the same build. Only byte-identical temporary files may be retired.
+    Invoke-InstallerCheck $new "repair-$fault"
+    Assert-InstalledPayload $app "repair after launcher failure ($fault)"
+}
 # A changed PDB can retain the same CodeView ID. Never remove it just because its name matches.
 $altered = [IO.File]::ReadAllBytes((Join-Path $previous 'Entryleaf.pdb'))
 $altered[-1] = $altered[-1] -bxor 1
@@ -285,7 +315,28 @@ Assert-InstalledPayload $app 'preserve unrelated file' $alteredHash
 if ($Hosted) {
     $uninstaller = Join-Path $target 'unins000.exe'
     $process = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -WindowStyle Hidden -Wait -PassThru
-    if ($process.ExitCode -or (Test-Path -LiteralPath "$target\Entryleaf.exe")) { throw 'Uninstall failed' }
+    if ($process.ExitCode -isnot [int] -or $process.ExitCode -ne 0 -or
+        (Test-Path -LiteralPath "$target\Entryleaf.exe")) { throw 'Uninstall failed' }
     Assert-InstallerFixture 'uninstall'
     Write-Host 'PASS | uninstall'
+
+    # Reuse the disposable profile. Replace just the test installation's launcher
+    # with an unrelated same-size inert fixture. Nothing executes this fixture.
+    Invoke-InstallerCheck $new 'reinstall'
+    Assert-InstalledPayload $app 'reinstall'
+    $launcher = Get-Item -LiteralPath "$target\Entryleaf.exe"
+    if ($launcher.DirectoryName -cne $target -or $launcher.Attributes -band [IO.FileAttributes]::ReparsePoint -or
+        (Get-Item -LiteralPath $target).Attributes -band [IO.FileAttributes]::ReparsePoint -or
+        $launcher.Length -lt 1024 -or $launcher.Length -gt 16MB) { throw 'Unexpected test launcher' }
+    $inert = Join-Path $root 'unrelated.bin'
+    [IO.File]::WriteAllBytes($inert, [byte[]]::new($launcher.Length))
+    $expectedHash = (Get-FileHash -LiteralPath $inert).Hash
+    if ((Get-FileHash -LiteralPath $launcher.FullName).Hash -ceq $expectedHash) { throw 'Fixture equals launcher' }
+    [IO.File]::Replace($inert, $launcher.FullName, (Join-Path $root 'original-apphost.bin'))
+    $process = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -WindowStyle Hidden -Wait -PassThru
+    if ($process.ExitCode -isnot [int] -or $process.ExitCode -ne 0 -or
+        (Test-Path -LiteralPath "$target\Entryleaf.dll") -or
+        (Get-FileHash -LiteralPath $launcher.FullName).Hash -cne $expectedHash) { throw 'Uninstall changed the unrelated file or did not finish' }
+    Assert-InstallerFixture 'uninstall preserving unrelated launcher'
+    Write-Host 'PASS | uninstall preserved unrelated same-size launcher replacement'
 }

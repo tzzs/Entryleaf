@@ -21,9 +21,6 @@
   #ifndef IsolatedInstallCheck
     #error Final verification tests require an isolated installer
   #endif
-  #define InstalledLauncherHash "0000000000000000000000000000000000000000000000000000000000000000"
-#else
-  #define InstalledLauncherHash LauncherHash
 #endif
 
 [Setup]
@@ -81,10 +78,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 ; Keep the public entry point unavailable until the complete runtime has been verified.
 Source: "{#SourceDir}\Entryleaf.dll"; DestDir: "{app}"; Flags: ignoreversion; AfterInstall: AssemblyReplaced
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,\Entryleaf.dll,\Entryleaf.exe"; Flags: ignoreversion recursesubdirs createallsubdirs
-; Hash on an external entry verifies the copy in Setup's temporary destination file
-; before renaming it to Entryleaf.exe. On embedded entries it only runs at compile time.
+; Verify the external copy on the destination volume. Keep it under a temporary
+; name until the same exclusive handle passes read-back and can be renamed.
 Source: "{#LauncherPath}"; DestDir: "{tmp}"; DestName: "Entryleaf.stage"; Flags: ignoreversion deleteafterinstall
-Source: "{tmp}\Entryleaf.stage"; DestDir: "{app}"; DestName: "Entryleaf.exe"; ExternalSize: {#FileSize(LauncherPath)}; Hash: "{#LauncherHash}"; Flags: external ignoreversion; Check: PublishLauncher; AfterInstall: HoldLauncher
+Source: "{tmp}\Entryleaf.stage"; DestDir: "{app}"; DestName: "{code:LauncherStageName}"; ExternalSize: {#FileSize(LauncherPath)}; Hash: "{#LauncherHash}"; Flags: external onlyifdoesntexist uninsneveruninstall; Check: PublishLauncher; AfterInstall: HoldLauncher
 
 #ifndef IsolatedInstallCheck
 [Icons]
