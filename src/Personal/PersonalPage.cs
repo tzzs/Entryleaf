@@ -26,7 +26,7 @@ public partial class Shell
         if (!interactiveSession || !Ready) return;
         try { CheckTransfers(PersonalVault.DefaultDirectory); }
         catch (Exception) { cleanupWarning = PendingExport; }
-        if (cleanupWarning.Length != 0) GateMessage.Text = cleanupWarning;
+        SyncGateMessage();
     }
 
     void CheckTransfers(string directory)
@@ -70,7 +70,7 @@ public partial class Shell
         var page = personal;
         personal = null;
         page?.Dispose();
-        if (cleanupWarning.Length > 0) GateMessage.Text = cleanupWarning;
+        if (page != null) SyncGateMessage();
     }
 
     static void OpenBrowser(Product browser)
@@ -144,6 +144,7 @@ public partial class Shell
         {
             StopTransfer();
             pendingReview = null;
+            pendingCompletion = null;
             Conceal();
             foreach (var field in Elements<PasswordBox>(content)) field.Clear();
             content.Children.Clear();

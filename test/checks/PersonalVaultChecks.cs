@@ -230,7 +230,7 @@ internal static class PersonalVaultChecks
         File.WriteAllText(selected, "SYNTHETIC-ORIGINAL");
         using var live = new BrowserTransfer(root, Product.Edge, 0);
         File.WriteAllText(live.Destination, "SYNTHETIC-LIVE");
-        Check(BrowserTransfer.Recover(root) && File.Exists(live.Destination), "active transfer survives cleanup");
+        Check(!BrowserTransfer.Recover(root) && File.Exists(live.Destination), "active receipt stays pending and untouched");
         using var interrupted = new BrowserTransfer(root, Product.Chrome, 0);
         using (var writer = File.Open(interrupted.Destination, FileMode.CreateNew, FileAccess.Write, FileShare.None))
         {
@@ -238,9 +238,36 @@ internal static class PersonalVaultChecks
             interrupted.Dispose();
             Check(interrupted.CleanupFailed && !BrowserTransfer.Recover(root), "busy CSV stays pending");
         }
+        string interruptedReceipt = Path.GetDirectoryName(interrupted.Destination) + ".pending";
+        live.Dispose();
+        using (File.Open(interruptedReceipt, FileMode.Open, FileAccess.Read, FileShare.None))
+            Check(!BrowserTransfer.Recover(root) && File.Exists(interrupted.Destination),
+                "occupied receipt cannot certify cleanup");
         Check(BrowserTransfer.Recover(root) && !File.Exists(interrupted.Destination) &&
-            File.Exists(live.Destination) && File.ReadAllText(selected) == "SYNTHETIC-ORIGINAL",
+            !File.Exists(interruptedReceipt) && File.ReadAllText(selected) == "SYNTHETIC-ORIGINAL",
+            "abandoned CSV removed after receipt released");
+        using var current = new BrowserTransfer(root, Product.Edge, 0);
+        File.WriteAllText(current.Destination, "SYNTHETIC-LIVE");
+        using var abandoned = new BrowserTransfer(root, Product.Chrome, 0);
+        using (File.Open(abandoned.Destination, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            abandoned.Dispose();
+        Check(!BrowserTransfer.Recover(root) && !File.Exists(abandoned.Destination) &&
+            File.Exists(current.Destination) && File.ReadAllText(selected) == "SYNTHETIC-ORIGINAL",
             "only abandoned CSV removed once writer closes");
+        current.Dispose();
+        using var orphan = new BrowserTransfer(root, Product.Edge, 0);
+        using (File.Open(orphan.Destination, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            orphan.Dispose();
+        string empty = Path.GetDirectoryName(orphan.Destination)!;
+        File.Delete(orphan.Destination);
+        Directory.Delete(empty);
+        Check(File.Exists(empty + ".pending") && BrowserTransfer.Recover(root) && !File.Exists(empty + ".pending"),
+            "crash after empty directory removal leaves a verifiable orphan receipt");
+        string unknown = Path.Combine(root, $"transfer-{Guid.NewGuid():N}.pending");
+        File.WriteAllText(unknown, "SYNTHETIC-UNRELATED");
+        Check(!BrowserTransfer.Recover(root) && File.ReadAllText(unknown) == "SYNTHETIC-UNRELATED",
+            "unverifiable orphan remains untouched");
+        File.Delete(unknown);
         using var delayed = new BrowserTransfer(root, Product.Edge, 0);
         string partial = delayed.Destination + ".partial";
         File.WriteAllText(partial, "SYNTHETIC-LATE");

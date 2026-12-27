@@ -22,9 +22,8 @@ internal sealed partial class BrowserTransfer : IDisposable
         if (!ProcessHardening.IsDirectoryHardened(vaultDirectory)) throw new IOException();
         directory = Path.Combine(vaultDirectory, "transfer-" + Guid.NewGuid().ToString("N"));
         if (Path.Exists(directory)) throw new IOException();
-        Directory.CreateDirectory(directory);
+        ProcessHardening.CreateHardenedDirectory(directory);
         LocalPath.Check(directory);
-        ProcessHardening.HardenDirectory(directory);
         Destination = Path.Combine(directory, source + ".csv");
         lease = CreateReceipt(directory, Destination);
         deadline = now + 300_000;

@@ -369,6 +369,7 @@ public partial class Shell
                         File.ReadAllText(selected) == edge && Reopen().SequenceEqual(merged),
                         "reopening after the writer exits removes only the pending export");
                     await Click("CloseTools");
+                    Require(!w.GateMessage.Text.Contains(PendingExport), "cleanup warning removed from locked entry");
                 }
                 Mount(Product.Edge);
                 Find<PasswordBox>("PersonalMaster")!.Password = master;
@@ -388,7 +389,16 @@ public partial class Shell
                 permitted = true;
                 Require(w.personal!.TryImportDroppedPath(dropped), "foreground drop cancels waiting transfer and opens preview");
                 await Until("CommitPersonal");
-                await Click("CommitPersonal");
+                // Keep the save in flight while the simulated foreground changes.
+                using (File.Open(Path.Combine(directory, "personal.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    await Click("CommitPersonal");
+                    permitted = false;
+                }
+                await Until("background save", () => Shows("导入已完成") || Find<Button>("DeleteImportedCsv") != null);
+                Require(!Shows("garden.example") && !Shows("studio.example") && Find<Button>("DeleteImportedCsv") == null &&
+                    Reopen().Length == 4, "background save commits without showing the directory or cleanup controls");
+                permitted = true;
                 await Until("DeleteImportedCsv");
                 Require(File.Exists(dropped) && Reopen().Length == 4, "dropped CSV retained until user clicks explicit delete");
                 string original = File.ReadAllText(dropped);
@@ -472,6 +482,54 @@ public partial class Shell
                 WriteFixture(destination!, edge);
                 Require(w.CheckIdle(w.lastInteraction + 300_000) && copied == null && !File.Exists(destination) &&
                     w.personal == null && !w.ToolsOpen && Reopen().SequenceEqual(merged), "idle lock revokes pending transfer without changing saved entries");
+
+                directory = Path.Combine(root, "matching-labels");
+                var alice = new BrowserCredential("A", "https://same.example/", "alice1", "SYNTHETIC-first", "keep", Product.Chrome);
+                var anne = alice with { Username = "anne1", Password = "SYNTHETIC-second" };
+                var initialKey = Encoding.UTF8.GetBytes(master);
+                try
+                {
+                    using var matchVault = PersonalVault.Open(directory, initialKey, true);
+                    matchVault.Save([alice, anne]);
+                }
+                finally { CryptographicOperations.ZeroMemory(initialKey); }
+                string conflictFile = Path.Combine(root, "matching-labels.csv");
+                WriteFixture(conflictFile, "name,url,username,password,note\r\n" +
+                    "Garden,https://same.example/,anne1,SYNTHETIC-new-second,五列备注\r\n" +
+                    "Garden,https://same.example/,alice1,SYNTHETIC-new-first,unused\r\n");
+                Mount(Product.Edge);
+                Find<PasswordBox>("PersonalMaster")!.Password = master;
+                await Click("OpenPersonal");
+                await Until("PickExport");
+                Require(w.personal!.TryImportDroppedPath(conflictFile), "Edge five-column fixture received");
+                await Until("CheckConflict0");
+                var firstChoice = Find<CheckBox>("ReplacePersonal0")!;
+                var secondChoice = Find<CheckBox>("ReplacePersonal1")!;
+                Require(alice.Masked == anne.Masked && AutomationProperties.GetName(firstChoice) != AutomationProperties.GetName(secondChoice)
+                    && !Shows("alice1") && !Shows("anne1") && !Shows("SYNTHETIC-"), "masked collision has distinct accessible choices");
+                permitted = false;
+                await Click("CheckConflict0");
+                Require(!Shows("anne1"), "background conflict reveal refused");
+                permitted = true;
+                await Click("CheckConflict1");
+                Require(Shows("alice1") && !Shows("anne1") && !Shows("SYNTHETIC-"), "collision reveals only one username");
+                await Click("CheckConflict0");
+                var peer = UIElementAutomationPeer.CreatePeerForElement(Find<ProtectedTextBlock>("ConflictUsername0")!)!;
+                Require(Shows("anne1") && !Shows("alice1") && !Shows("SYNTHETIC-") && !Shows("五列备注") &&
+                    peer.IsPassword() && !peer.GetName().Contains("anne1") && peer.GetPattern(PatternInterface.Text) == null,
+                    "second collision reveal conceals first and redacts UI automation");
+                w.personal.Conceal();
+                Require(!Shows("alice1") && !Shows("anne1"), "collision reveal cleared on concealment");
+                ((IToggleProvider)new CheckBoxAutomationPeer(firstChoice).GetPattern(PatternInterface.Toggle)!).Toggle();
+                await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.ContextIdle);
+                await Click("CommitPersonal");
+                await Until("DeleteImportedCsv");
+                var afterConflict = Reopen();
+                Require(afterConflict.Length == 2 && afterConflict[0] == alice && afterConflict[1] ==
+                    (anne with { Name = "Garden", Password = "SYNTHETIC-new-second", Note = "五列备注", Source = Product.Edge }),
+                    "reversed conflict order replaces only the selected account and preserves the Edge note");
+                await Click("DeleteImportedCsv");
+                await Click("CloseTools");
                 directory = Path.Combine(root, "new-account");
                 Mount();
                 await Click("RestorePersonal");

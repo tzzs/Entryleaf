@@ -1,4 +1,4 @@
-; Entryleaf Windows x64 Installer (Inno Setup 6)
+; Entryleaf Windows x64 Installer (Inno Setup 6.5 or later)
 #ifndef AppVersion
   #define AppVersion "0.1.0-preview.1"
 #endif
@@ -7,6 +7,15 @@
 #endif
 #ifndef OutputDir
   #define OutputDir "..\dist"
+#endif
+#define LauncherPath AddBackslash(SourceDir) + "Entryleaf.exe"
+#ifdef TestBadLauncher
+  #ifndef IsolatedInstallCheck
+    #error Mismatch tests require an isolated installer
+  #endif
+  #define LauncherHash "0000000000000000000000000000000000000000000000000000000000000000"
+#else
+  #define LauncherHash GetSHA256OfFile(LauncherPath)
 #endif
 
 [Setup]
@@ -64,7 +73,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 ; Keep the public entry point unavailable until the complete runtime has been verified.
 Source: "{#SourceDir}\Entryleaf.dll"; DestDir: "{app}"; Flags: ignoreversion; AfterInstall: AssemblyReplaced
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,\Entryleaf.dll,\Entryleaf.exe"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#SourceDir}\Entryleaf.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: PublishLauncher
+; Hash on an external entry verifies the copy in Setup's temporary destination file
+; before renaming it to Entryleaf.exe. On embedded entries it only runs at compile time.
+Source: "{#LauncherPath}"; DestDir: "{tmp}"; DestName: "Entryleaf.stage"; Flags: ignoreversion deleteafterinstall
+Source: "{tmp}\Entryleaf.stage"; DestDir: "{app}"; DestName: "Entryleaf.exe"; ExternalSize: {#FileSize(LauncherPath)}; Hash: "{#LauncherHash}"; Flags: external ignoreversion; Check: PublishLauncher
 
 #ifndef IsolatedInstallCheck
 [Icons]
@@ -177,6 +189,7 @@ begin
     #expr VerifyInstalled = 1
     #emit InspectDirectory
     ReleaseLauncher;
+    Log('Entryleaf runtime verified. Checking staged launcher.');
     PayloadVerified := True;
     Result := True;
   except

@@ -24,6 +24,11 @@ internal sealed partial class PersonalVault
                 marker.Flush(true);
             }
             System.Threading.Thread.Sleep(TimeSpan.FromMinutes(4));
+            using (var expired = new FileStream(PowerMarker + ".expired", FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                expired.Write("EXPIRED"u8);
+                expired.Flush(true);
+            }
             Environment.Exit(74); // No power interruption occurred. Never count this as a pass.
         }
         Environment.Exit(Interrupted);
@@ -90,6 +95,12 @@ internal static partial class StorageChecks
         LocalPath.Check(root);
         using var vault = PersonalVault.Open(Primary(root), Master, false);
         Require(vault.Rows.SequenceEqual(Rows), "seed mismatch");
+        if (phase.StartsWith("restore-", StringComparison.Ordinal))
+        {
+            PersonalVault.InterruptAt = "vault-" + phase["restore-".Length..];
+            PersonalVault.Restore(Restored(root), Snapshot(root), Recovery, Next).Dispose();
+            return 3;
+        }
         PersonalVault.InterruptAt = phase.Replace("rotate-", "vault-", StringComparison.Ordinal);
         switch (phase)
         {
@@ -114,6 +125,23 @@ internal static partial class StorageChecks
         return 3;
     }
 
+    static Process StartWorker(string mode, string phase, string id)
+    {
+        var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true };
+        if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+            start.ArgumentList.Add(typeof(StorageChecks).Assembly.Location);
+        start.ArgumentList.Add(mode);
+        start.ArgumentList.Add(phase);
+        start.ArgumentList.Add(id);
+        return Process.Start(start) ?? throw new IOException();
+    }
+
+    static int FinishWorker(Process child)
+    {
+        if (!child.WaitForExit(60_000)) { child.Kill(); child.WaitForExit(); throw new TimeoutException(); }
+        return child.ExitCode;
+    }
+
     static void Crash(string phase)
     {
         string id = Guid.NewGuid().ToString("N");
@@ -124,16 +152,19 @@ internal static partial class StorageChecks
         try
         {
             Seed(root);
-            var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true };
-            if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
-                start.ArgumentList.Add(typeof(StorageChecks).Assembly.Location);
-            start.ArgumentList.Add("interrupt");
-            start.ArgumentList.Add(phase);
-            start.ArgumentList.Add(id);
-            using var child = Process.Start(start) ?? throw new IOException();
-            if (!child.WaitForExit(45_000)) { child.Kill(); child.WaitForExit(); throw new TimeoutException(); }
-            Require(child.ExitCode == PersonalVault.Interrupted, "checkpoint not reached");
-            CheckInterrupted(root, phase);
+            bool recovering = phase.StartsWith("restore-", StringComparison.Ordinal);
+            if (recovering) CreateBackup(root);
+            var source = recovering ? File.ReadAllBytes(VaultFile(Primary(root))) : null;
+            var backup = recovering ? File.ReadAllBytes(Snapshot(root)) : null;
+            using var child = StartWorker("interrupt", phase, id);
+            Require(FinishWorker(child) == PersonalVault.Interrupted, "checkpoint not reached");
+            if (recovering)
+            {
+                CheckRestoreInterrupted(root, phase);
+                Require(source!.SequenceEqual(File.ReadAllBytes(VaultFile(Primary(root)))) &&
+                    backup!.SequenceEqual(File.ReadAllBytes(Snapshot(root))), "interruption changed source or backup");
+            }
+            else CheckInterrupted(root, phase);
             Console.WriteLine($"PASS | process interrupted at {phase}");
         }
         finally { owned.Delete(true); }
@@ -176,17 +207,22 @@ internal static partial class StorageChecks
             Directory.CreateDirectory(root);
             LocalPath.Check(root);
             Seed(root);
+            if (phase.StartsWith("restore-", StringComparison.Ordinal)) CreateBackup(root);
             PersonalVault.PowerMarker = Path.Combine(root, "ready");
             return Child(phase, id);
         }
         if (mode != "verify") return 2;
         LocalPath.Check(root);
-        CheckInterrupted(root, phase);
+        string marker = Path.Combine(root, "ready");
+        Require(File.ReadAllText(marker) == "CHECKPOINT" && !Path.Exists(marker + ".expired"), "missing or expired checkpoint");
+        if (phase.StartsWith("restore-", StringComparison.Ordinal)) CheckRestoreInterrupted(root, phase);
+        else CheckInterrupted(root, phase);
         Console.WriteLine($"PASS | power interrupted at {phase}");
         return 0;
     }
 
-    static readonly string[] Phases = ["vault-write", "vault-flushed", "vault-replaced",
+    static readonly string[] Phases = ["restore-directory", "restore-write", "restore-flushed", "restore-replaced",
+        "vault-write", "vault-flushed", "vault-replaced",
         "rotate-write", "rotate-flushed", "rotate-replaced",
         "backup-write", "backup-flushed", "backup-stored", "transfer"];
 
@@ -244,6 +280,7 @@ internal static partial class StorageChecks
         try
         {
             if (args is ["interrupt", var phase, var id]) return Child(phase, id);
+            if (args is ["recovery", var recoveryStep, var token]) return RecoveryWorker(recoveryStep, token);
             if (args is ["power", var mode, var stepName, var runId]) return PowerTest(mode, stepName, runId);
             if (args is ["capacity", var drive]) { CheckCapacity(drive); return 0; }
             var owned = Directory.CreateTempSubdirectory("Entryleaf-release-");
@@ -252,10 +289,16 @@ internal static partial class StorageChecks
             {
                 switch (args)
                 {
+                    case ["drill"]:
+                        RecoveryDrill();
+                        break;
                     case ["faults"]:
                         FailedWrites(owned.FullName);
                         ChangedPermissions(owned.FullName);
                         foreach (var step in Phases) Crash(step);
+                        break;
+                    case ["installer-fixture", var action, var fixture]:
+                        InstallerFixture(owned.FullName, action, fixture);
                         break;
                     case ["create", var output]: Export(owned.FullName, output); break;
                     case ["read-local", var input]: Restore(owned.FullName, input, false); break;

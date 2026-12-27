@@ -22,7 +22,15 @@ $previous = Join-Path $root 'previous'
 $target = Join-Path $root 'installed'
 $old = '0.0.0-test.1'
 $new = if ($PackageVersion) { $PackageVersion } else { '0.0.0-test.2' }
-if ($new -eq $old) { throw 'Choose a different installer test version' }
+$bad = '0.0.0-bad-launcher'
+if ($new -in $old,$bad) { throw 'Choose a different installer test version' }
+if ($Hosted) {
+    $probe = (Resolve-Path -LiteralPath "$PSScriptRoot\bin\Release\net10.0-windows\Entryleaf.StorageChecks.dll").Path
+    $userData = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Entryleaf'
+    if (Test-Path -LiteralPath $userData) { throw 'Installer testing requires an unused runner profile' }
+    $fixture = [guid]::NewGuid().ToString('N')
+    $original = @{}
+}
 if ($PackageVersion) {
     $file = "Entryleaf-$new-win-x64-setup.exe"
     $setup = Get-Item -LiteralPath (Join-Path '.\dist' $file)
@@ -37,11 +45,12 @@ if ($LASTEXITCODE) { throw 'Cannot build comparison application' }
 if ((Get-FileHash "$previous\Entryleaf.dll").Hash -eq (Get-FileHash "$app\Entryleaf.dll").Hash) {
     throw 'Upgrade requires two different builds'
 }
-foreach ($version in $old,$new) {
+foreach ($version in $old,$new,$bad) {
     if ($PackageVersion -and $version -eq $new) { continue }
     $source = if ($version -eq $old) { $previous } else { $app }
     $options = @('/Q', "/DAppVersion=$version", "/DSourceDir=$source", "/DOutputDir=$root")
-    if (!$Hosted) { $options += '/DIsolatedInstallCheck=1' }
+    if (!$Hosted -or $version -eq $bad) { $options += '/DIsolatedInstallCheck=1' }
+    if ($version -eq $bad) { $options += '/DTestBadLauncher=1' }
     & $compilerPath @options .\installer\Entryleaf.iss
     if ($LASTEXITCODE) { throw 'Installer compilation failed' }
 }
@@ -50,9 +59,18 @@ function Invoke-InstallerCheck([string]$Version, [string]$Step, [string]$Blocked
     $setup = Join-Path $root "Entryleaf-$Version-win-x64-setup.exe"
     $options = @('/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS',
         '/NOCLOSEAPPLICATIONS', '/NORESTARTAPPLICATIONS', "/DIR=""$target""", "/LOG=""$root\$Step.log""")
-    if ($Hosted) { $options += '/CURRENTUSER' }
+    if ($Hosted -and $Version -ne $bad) { $options += '/CURRENTUSER' }
     $process = Start-Process -FilePath $setup -ArgumentList $options -WindowStyle Hidden -Wait -PassThru
-    if ($BlockedFile) {
+    if ($Version -eq $bad) {
+        $log = Get-Content -LiteralPath "$root\$Step.log" -Raw
+        if (!$process.ExitCode -or (Test-Path -LiteralPath "$target\Entryleaf.exe") -or
+            $log -notmatch 'Entryleaf runtime verified\. Checking staged launcher\.' -or
+            $log -notmatch 'Verification of the source file failed|hash (is )?incorrect|hash mismatch|verification failed.*hash' -or
+            $log -match 'Entryleaf installation verified') {
+            throw 'Expected the staged launcher digest check to fail before publication'
+        }
+        Write-Host 'PASS | staged launcher mismatch, no executable published'
+    } elseif ($BlockedFile) {
         $expected = "Upgrade stopped before replacing files: $BlockedFile"
         if (!$process.ExitCode -or !(Select-String -LiteralPath "$root\$Step.log" -SimpleMatch $expected -Quiet)) {
             throw 'Locked-file upgrade did not stop as expected'
@@ -62,6 +80,22 @@ function Invoke-InstallerCheck([string]$Version, [string]$Step, [string]$Blocked
         (Select-String -LiteralPath "$root\$Step.log" -SimpleMatch 'Exception message:' -Quiet)) {
         throw "Setup skipped verification or suppressed an error during $Step"
     }
+}
+
+function Assert-InstallerFixture([string]$Step) {
+    if (!$Hosted) { return }
+    if ($original.Count -ne 2 -or (Get-Item -LiteralPath $userData).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "Missing or redirected profile after $Step"
+    }
+    foreach ($path in $original.Keys) {
+        if ((Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint -or
+            (Get-FileHash -LiteralPath $path).Hash -cne $original[$path]) {
+            throw "Installer changed synthetic vault or backup after $Step"
+        }
+    }
+    dotnet $probe installer-fixture verify $fixture
+    if ($LASTEXITCODE) { throw "Could not open and recover installer fixture after $Step" }
+    Write-Host "PASS | same vault and backup unchanged, opened and restored after $Step"
 }
 
 # A hard stop can leave a preallocated Inno write in the installation root.
@@ -169,13 +203,28 @@ function Assert-InstalledPayload([string]$Source, [string]$Step, [string]$Symbol
     }
     if ($files.Count -ne $expected.Count) { throw "Unexpected files after $Step" }
     foreach ($test in '--check-release-files','--check-personal-vault') {
-        dotnet "$target\Entryleaf.dll" $test
-        if ($LASTEXITCODE) { throw "Application failed after $Step" }
+        $appHost = Start-Process -FilePath "$target\Entryleaf.exe" -ArgumentList $test -WindowStyle Hidden -PassThru
+        try {
+            if (!$appHost.WaitForExit(120000)) {
+                $appHost.Kill()
+                throw "Installed application timed out during $test after $Step"
+            }
+            if ($appHost.ExitCode) { throw "Installed application failed during $test after $Step" }
+        } finally { $appHost.Dispose() }
     }
+    Assert-InstallerFixture $Step
     Write-Host "PASS | $Step ($($expected.Count) files verified)"
 }
 
 Invoke-InstallerCheck $old 'install'
+if ($Hosted) {
+    dotnet $probe installer-fixture prepare $fixture
+    if ($LASTEXITCODE) { throw 'Could not create the disposable installer fixture' }
+    foreach ($name in 'personal.vault',"installer-$fixture.elbackup") {
+        $path = Join-Path $userData $name
+        $original[$path] = (Get-FileHash -LiteralPath $path).Hash
+    }
+}
 Assert-InstalledPayload $previous 'install'
 # Recreate the former installer layout. A failed upgrade must preserve all old
 # bytes even when the locked file is late in the installation order.
@@ -193,10 +242,11 @@ if ($Hosted) {
     $unrelated = Join-Path $target 'is-QA12345678.tmp'
     $copy = [IO.File]::ReadAllBytes("$target\unins000.exe")
     $copy[-1] = $copy[-1] -bxor 1
-    $fixture = [IO.File]::Open($unrelated, 'CreateNew', 'Write', 'None')
-    try { $fixture.Write($copy) } finally { $fixture.Dispose() }
+    $stream = [IO.File]::Open($unrelated, 'CreateNew', 'Write', 'None')
+    try { $stream.Write($copy) } finally { $stream.Dispose() }
     $unchanged = (Get-FileHash -LiteralPath $unrelated).Hash
     Stop-TestUpgrade
+    Assert-InstallerFixture 'interrupted replacement'
 }
 Invoke-InstallerCheck $new 'upgrade'
 if ($Hosted) {
@@ -206,6 +256,10 @@ if ($Hosted) {
 Assert-InstalledPayload $app 'upgrade'
 Invoke-InstallerCheck $old 'rollback'
 Assert-InstalledPayload $previous 'rollback'
+Invoke-InstallerCheck $bad 'mismatched-launcher'
+Assert-InstallerFixture 'launcher rejected'
+Invoke-InstallerCheck $old 'repair'
+Assert-InstalledPayload $previous 'repair'
 # A changed PDB can retain the same CodeView ID. Never remove it just because its name matches.
 $altered = [IO.File]::ReadAllBytes((Join-Path $previous 'Entryleaf.pdb'))
 $altered[-1] = $altered[-1] -bxor 1
@@ -218,5 +272,6 @@ if ($Hosted) {
     $uninstaller = Join-Path $target 'unins000.exe'
     $process = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -WindowStyle Hidden -Wait -PassThru
     if ($process.ExitCode -or (Test-Path -LiteralPath "$target\Entryleaf.exe")) { throw 'Uninstall failed' }
+    Assert-InstallerFixture 'uninstall'
     Write-Host 'PASS | uninstall'
 }

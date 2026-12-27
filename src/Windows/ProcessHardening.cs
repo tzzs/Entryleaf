@@ -127,13 +127,30 @@ internal static class ProcessHardening
         return affinity is WdaExcludeFromCapture or WdaMonitor;
     }
 
-    // Lock down a vault or transfer directory to the current Windows user, SYSTEM and Administrators.
+    // Supply the ACL in the directory creation call. DirectoryInfo.Create leaves an
+    // already existing directory untouched, even when another process won a race.
+    internal static void CreateHardenedDirectory(string path)
+    {
+        var security = new DirectorySecurity();
+        SetDirectoryRules(security);
+        new DirectoryInfo(path).Create(security);
+        if (!IsDirectoryHardened(path)) throw new IOException("ACL_VERIFY_FAILED");
+    }
+
     internal static void HardenDirectory(string path)
+    {
+        var info = new DirectoryInfo(path);
+        var security = info.GetAccessControl();
+        SetDirectoryRules(security);
+        info.SetAccessControl(security);
+        if (!IsDirectoryHardened(path)) throw new IOException("ACL_VERIFY_FAILED");
+    }
+
+    // Lock down a vault or transfer directory to the current Windows user, SYSTEM and Administrators.
+    static void SetDirectoryRules(DirectorySecurity security)
     {
         using var identity = WindowsIdentity.GetCurrent();
         var user = identity.User ?? throw new IOException("ACL_NO_USER");
-        var info = new DirectoryInfo(path);
-        var security = info.GetAccessControl();
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
         foreach (FileSystemAccessRule existing in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
             security.RemoveAccessRuleSpecific(existing);
@@ -144,8 +161,6 @@ internal static class ProcessHardening
             FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
         security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
             FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
-        info.SetAccessControl(security);
-        if (!IsDirectoryHardened(path)) throw new IOException("ACL_VERIFY_FAILED");
     }
 
     internal static bool IsDirectoryHardened(string path)

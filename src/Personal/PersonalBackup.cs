@@ -135,6 +135,10 @@ internal sealed partial class PersonalVault
             var rows = ReadBackup(file, password);
             return OpenCore(directory, newMaster, rows);
         }
+        catch (IOException e) when ((e.HResult & 0xffff) is 39 or 112)
+        {
+            throw new IOException("PERSONAL_VAULT_UNAVAILABLE", e.HResult);
+        }
         catch (Exception) { throw Unavailable(); }
     }
 }

@@ -48,6 +48,10 @@ internal static partial class StorageChecks
             string original = Path.Combine(Primary(root), "personal.vault");
             byte[] before = File.ReadAllBytes(original);
             Require(before.Length > 3 * MiB, "sample is too small");
+            string snapshot = Path.Combine(root, "restore-source.elbackup");
+            string target = Path.Combine(root, "full-restore");
+            store.Backup(snapshot, Recovery, Master);
+            byte[] backup = File.ReadAllBytes(snapshot);
             using (var filler = new FileStream(Path.Combine(root, "filler.tmp"), FileMode.CreateNew,
                 FileAccess.Write, FileShare.None, 4096, FileOptions.DeleteOnClose))
             {
@@ -59,10 +63,17 @@ internal static partial class StorageChecks
                 ExpectDiskFull(() => store.Save(updated));
                 ExpectDiskFull(() => store.ChangeMaster(Master, Next));
                 ExpectDiskFull(() => store.Backup(Snapshot(root), Recovery, Master));
+                ExpectDiskFull(() => PersonalVault.Restore(target, snapshot, Recovery, Next).Dispose());
+                Require(!PersonalVault.Exists(target) && File.ReadAllBytes(snapshot).SequenceEqual(backup) &&
+                    (!Directory.Exists(target) || !Directory.EnumerateFiles(target, "*.tmp").Any()),
+                    "partial recovery on full disk");
                 Require(store.Rows.SequenceEqual(entries) && File.ReadAllBytes(original).SequenceEqual(before) &&
                     !File.Exists(Snapshot(root)) && !Directory.EnumerateFiles(Primary(root), "*.tmp").Any() &&
                     !Directory.EnumerateFiles(root, "*.elbackup.tmp").Any(), "partial write on full disk");
             }
+            using (var recovered = PersonalVault.Restore(target, snapshot, Recovery, Next))
+                Require(recovered.Rows.SequenceEqual(entries), "restore retry after full disk");
+            Console.WriteLine("PASS | actual disk full during restore, snapshot unchanged, retry verified");
             using var retry = PersonalVault.Open(Primary(root), Master, false);
             Require(retry.Rows.SequenceEqual(entries), "old data unavailable");
             retry.Save(updated);

@@ -40,6 +40,8 @@ if ($Foreign) {
     Invoke-StorageCheck @('read-foreign',$dir)
 } else {
     if (Test-Path -LiteralPath $dir) { throw 'Fixture directory already exists' }
+    & "$PSScriptRoot\check-power.ps1" -Mode SelfTest
+    Invoke-StorageCheck 'drill'
     Invoke-StorageCheck 'faults'
     Invoke-StorageCheck @('create',$dir)
     Invoke-StorageCheck @('read-local',$dir)

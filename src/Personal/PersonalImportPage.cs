@@ -18,6 +18,7 @@ public partial class Shell
         Product source;
         // Only a user-selected file survives the handoff and can be offered for deletion.
         (BrowserImport Plan, SelectedExport? Selection)? pendingReview;
+        (string Message, Product Source, SelectedExport? Cleanup)? pendingCompletion;
         bool acceptingDrop;
 
         TextBox CopyableText(string value, string label)
@@ -290,6 +291,11 @@ public partial class Shell
         {
             if (!Current || working) return;
             if (!owner.Ready) { owner.ClearVault("会话已变化，已取消接收。"); return; }
+            if (pendingCompletion is { } completed)
+            {
+                if (foreground()) Home(completed.Message, completed.Source, completed.Cleanup);
+                return;
+            }
             if (pendingReview is { } ready)
             {
                 if (foreground()) Review(ready.Plan, ready.Selection);

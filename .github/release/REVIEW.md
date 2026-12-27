@@ -27,8 +27,18 @@ git clone --no-checkout --config core.autocrlf=false https://github.com/tzzs/Ent
 Set-Location -LiteralPath .\entryleaf-review
 git checkout --detach $commit
 if ((git rev-parse HEAD) -cne $commit) { throw '检出提交不一致' }
-git diff --stat origin/main...HEAD
+$baseline = (Read-Host '输入上次已独立审阅的 40 位提交 ID，首次评审请留空').Trim().ToLowerInvariant()
+if ($baseline) {
+    if ($baseline -cnotmatch '\A[0-9a-f]{40}\z' -or $baseline -ceq $commit -or
+        (git rev-parse --verify "$baseline^{commit}") -cne $baseline) { throw '评审基线无效或与候选相同' }
+    git diff --stat $baseline $commit --
+    git diff --no-ext-diff --no-textconv $baseline $commit --
+} else {
+    git ls-files
+}
 ```
+
+首次评审请逐项检查列出的源码、构建输入和工作流。增量评审以独立确认过的版本为起点，记录两个完整提交 ID。分支可能已合并或移动，仅比较当前主分支可能得到空结果。遇到空差异请核实版本和文件树，不能据此认定已完成评审。
 
 3. 在同一窗口复现。脚本拒绝已有构建缓存和本地改动。它只在空副本中准备依赖，执行存储中断、合成恢复、导入、依赖检查和打包校验。不签名、不部署、不修改发布审批。
 

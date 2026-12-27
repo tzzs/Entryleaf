@@ -91,6 +91,14 @@ public partial class Shell
                 content.Children.Add(bulk);
             }
 
+            var collisions = new HashSet<(string, string)>();
+            if (conflicts.Length > 0)
+            {
+                var seen = new HashSet<(string, string)>();
+                foreach (var label in store.Listings.Select(r => (r.Origin, r.Masked))
+                    .Concat(added.Select(r => (r.Origin, r.Masked))))
+                    if (!seen.Add(label)) collisions.Add(label);
+            }
             refreshPage = Pages(content, conflicts.Length + added.Length, (panel, index) => {
                 bool conflict = index < conflicts.Length;
                 var item = conflict ? conflicts[index] : added[index - conflicts.Length];
@@ -98,11 +106,14 @@ public partial class Shell
                 var check = new CheckBox { Content = "使用导入值", IsChecked = replacements.Contains(index), MinHeight = 32,
                     VerticalContentAlignment = VerticalAlignment.Center };
                 check.SetResourceReference(Control.ForegroundProperty, "Ink");
-                AutomationProperties.SetName(check, item.Origin + " " + item.Masked + " 使用导入值");
+                bool ambiguous = collisions.Contains((item.Origin, item.Masked));
+                string label = ambiguous ? $"{item.Masked} · 冲突 {index + 1}" : item.Masked + " · 密码冲突";
+                AutomationProperties.SetName(check, item.Origin + " " + label + " 使用导入值");
                 AutomationProperties.SetAutomationId(check, "ReplacePersonal" + index);
                 check.Checked += ChooseReplacement;
                 check.Unchecked += ChooseReplacement;
-                AddToolRow(panel, item.Origin, item.Masked + " · 密码冲突", check);
+                if (ambiguous) AddConflictChoice(panel, item, label, index, check);
+                else AddToolRow(panel, item.Origin, label, check);
 
                 void ChooseReplacement(object sender, RoutedEventArgs e)
                 {
@@ -122,6 +133,7 @@ public partial class Shell
             async void Commit()
             {
                 if (added.Length + replacements.Count == 0 || !Active) return;
+                Conceal();
                 var target = store!;
                 working = true;
                 content.IsEnabled = false;
@@ -138,8 +150,17 @@ public partial class Shell
                             : plan.Skipped > 0 || replacements.Count < conflicts.Length
                                 ? " 原 CSV 中有未导入的记录。请先核对这些记录，再清理明文文件。"
                                 : " 原 CSV 仍含明文密码。";
-                        Home($"已从 {source} 新增 {added.Length} 条，替换 {replacements.Count} 条。" + note,
-                            justImported: source, cleanupCandidate: offerCleanup ? selection : null);
+                        string summary = $"已从 {source} 新增 {added.Length} 条，替换 {replacements.Count} 条。" + note;
+                        var cleanup = offerCleanup ? selection : null;
+                        if (foreground()) Home(summary, justImported: source, cleanupCandidate: cleanup);
+                        else
+                        {
+                            ShowPage("导入已完成", selection == null ? "请返回 Entryleaf 核对保存结果。"
+                                : "原 CSV 仍含明文。请返回 Entryleaf 核对后清理。");
+                            pendingCompletion = (summary, source, cleanup);
+                            poll.Start();
+                            owner.NotifyReceived();
+                        }
                     }
                 }
                 catch (PersonalVaultChangedException)
@@ -152,6 +173,41 @@ public partial class Shell
                 }
                 finally { working = false; content.IsEnabled = true; }
             }
+        }
+
+        // Two accounts at the same site may have the same masked label. Allow
+        // explicit, short-lived verification without showing a password or note.
+        void AddConflictChoice(Panel panel, BrowserCredential item, string label, int index, CheckBox check)
+        {
+            var controls = new StackPanel();
+            var display = new ProtectedTextBlock { Visibility = Visibility.Collapsed, TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(12, 4, 12, 8), FontSize = 14 };
+            display.SetResourceReference(TextBlock.ForegroundProperty, "Ink");
+            AutomationProperties.SetAutomationId(display, "ConflictUsername" + index);
+            string prompt = $"核对冲突 {index + 1} 的用户名 15 秒";
+            Button verify = null!;
+            verify = ActionButton("核对用户名", "CheckConflict" + index, () => {
+                bool wasVisible = display.IsVisible;
+                Conceal();
+                if (wasVisible) return;
+                display.Text = $"冲突 {index + 1} 的用户名    {item.Username}";
+                display.Visibility = Visibility.Visible;
+                verify.Content = "隐藏用户名";
+                AutomationProperties.SetName(verify, "隐藏用户名");
+                hide = () => {
+                    display.Text = "";
+                    display.Visibility = Visibility.Collapsed;
+                    verify.Content = "核对用户名";
+                    AutomationProperties.SetName(verify, prompt);
+                };
+                reveal.Start();
+            });
+            AutomationProperties.SetName(verify, prompt);
+            verify.Margin = new Thickness(0);
+            controls.Children.Add(check);
+            controls.Children.Add(verify);
+            AddToolRow(panel, item.Origin, label, controls);
+            panel.Children.Add(display);
         }
     }
 }

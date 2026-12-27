@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -56,10 +57,14 @@ internal sealed partial class BrowserTransfer
             try { LocalPath.Check(root); }
             catch (FileNotFoundException) { return true; }
             catch (DirectoryNotFoundException) { return true; }
-            foreach (string folder in Directory.EnumerateDirectories(root, "transfer-*"))
+            // A crash can occur between removing the empty folder and deleting its
+            // receipt. Consider both names, but never infer ownership from a name.
+            var folders = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string entry in Directory.EnumerateFileSystemEntries(root, "transfer-*"))
             {
-                string name = Path.GetFileName(folder);
-                if (!TransferFolder(name)) continue;
+                string folder = entry.EndsWith(".pending", StringComparison.OrdinalIgnoreCase)
+                    ? entry[..^".pending".Length] : entry;
+                if (!TransferFolder(Path.GetFileName(folder)) || !folders.Add(folder)) continue;
                 try { RecoverOne(folder, clearDestination); }
                 catch (Exception) { clean = false; }
             }
@@ -70,14 +75,15 @@ internal sealed partial class BrowserTransfer
 
     static void RecoverOne(string folder, Action<string>? clearDestination)
     {
-        LocalPath.Check(folder);
-        if (!ProcessHardening.IsDirectoryHardened(folder)) throw new IOException();
+        bool exists = true;
+        try { LocalPath.Check(folder); }
+        catch (FileNotFoundException) { exists = false; }
+        if (exists && !ProcessHardening.IsDirectoryHardened(folder)) throw new IOException();
         string receipt = Receipt(folder);
         LocalPath.Check(receipt);
-        FileStream held;
-        try { held = new FileStream(receipt, FileMode.Open, FileAccess.Read, FileShare.None); }
-        catch (IOException e) when ((e.HResult & 0xffff) == 32) { return; } // live receiver
-        using (held)
+        // A sharing violation may also be a scanner or another reader after a crash.
+        // Leave both files alone and keep the warning until cleanup can be verified.
+        using (var held = new FileStream(receipt, FileMode.Open, FileAccess.Read, FileShare.None))
         {
             if (held.Length is < 1 or > 4096) throw new IOException();
             byte[] bytes = new byte[held.Length];
@@ -89,9 +95,10 @@ internal sealed partial class BrowserTransfer
             if (bound.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(chrome))) target = chrome;
             else if (bound.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(edge))) target = edge;
             else throw new IOException();
-            try { RemoveExport(target); }
+            try { if (exists) RemoveExport(target); }
             finally { clearDestination?.Invoke(target); }
         }
-        Finish(folder);
+        if (exists) Finish(folder);
+        else File.Delete(receipt);
     }
 }

@@ -117,18 +117,20 @@ internal sealed partial class PersonalVault : IDisposable
             directory.AsSpan(3).Contains(':') || Path.GetFullPath(directory) != directory ||
             new DriveInfo(directory[..3]).DriveType != DriveType.Fixed) throw Unavailable();
         string current = directory[..3];
-        bool createdLeaf = false;
         foreach (string part in directory[3..].Split('\\'))
         {
             if (part.Length == 0 || part[^1] is '.' or ' ') throw Unavailable();
             current = Path.Combine(current, part);
             if (Present(current, directory: true)) continue;
             if (!create) return false;
-            Directory.CreateDirectory(current);
+            if (current == directory)
+            {
+                ProcessHardening.CreateHardenedDirectory(current);
+                StorageCheckpoint("vault-directory");
+            }
+            else Directory.CreateDirectory(current);
             if (!Present(current, directory: true)) throw Unavailable();
-            createdLeaf = current == directory;
         }
-        if (createdLeaf) ProcessHardening.HardenDirectory(directory);
         return true;
     }
 
@@ -182,14 +184,16 @@ internal sealed partial class PersonalVault : IDisposable
             {
                 var image = ReadImage(path);
                 vault = new(directory, image.Salt, passphrase);
-                vault.StoreInMemory(vault.Unseal(image.Cipher));
+                vault.sealedRows = vault.PrepareSession(vault.Unseal(image.Cipher));
                 vault.revision = image.Revision;
             }
             return vault;
         }
-        catch (Exception)
+        catch (Exception error)
         {
             vault?.Dispose();
+            if (error is IOException io && (io.HResult & 0xffff) is 39 or 112)
+                throw new IOException("PERSONAL_VAULT_UNAVAILABLE", io.HResult);
             throw Unavailable();
         }
     }
@@ -346,13 +350,20 @@ internal sealed partial class PersonalVault : IDisposable
         }
     }
 
-    void StoreInMemory(BrowserCredential[] items)
+    SealedRecord[] PrepareSession(BrowserCredential[] items)
     {
         var next = new SealedRecord[items.Length];
-        using var aes = new AesGcm(memoryKey, TagBytes);
-        for (int i = 0; i < items.Length; i++) next[i] = SealRecord(aes, items[i], i);
-        foreach (var old in sealedRows) old.Clear();
-        sealedRows = next;
+        try
+        {
+            using var aes = new AesGcm(memoryKey, TagBytes);
+            for (int i = 0; i < items.Length; i++) next[i] = SealRecord(aes, items[i], i);
+            return next;
+        }
+        catch
+        {
+            foreach (var row in next) row?.Clear();
+            throw;
+        }
     }
 
     static SealedRecord SealRecord(AesGcm aes, BrowserCredential item, int index)
@@ -400,6 +411,7 @@ internal sealed partial class PersonalVault : IDisposable
         byte[] cipher = Seal(next);
         string temp = Path.Combine(directory, $"personal-{Guid.NewGuid():N}.tmp");
         bool staged = false;
+        SealedRecord[]? prepared = null;
         try
         {
             using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -418,6 +430,13 @@ internal sealed partial class PersonalVault : IDisposable
             var image = ReadImage(temp);
             if (!image.Salt.AsSpan().SequenceEqual(salt) || !image.Cipher.AsSpan().SequenceEqual(cipher) ||
                 !Unseal(image.Cipher).SequenceEqual(next)) throw Unavailable();
+            // Build the replacement session before committing the file. A failure here
+            // must leave both the old session and the destination unchanged.
+            if (retainSession)
+            {
+                StorageCheckpoint("vault-memory");
+                prepared = PrepareSession(next);
+            }
             // Rename within this directory, as for the demo vault. ReplaceFileW can fail
             // while removing the old file (1175). Never delete the active vault ourselves.
             for (int attempt = 0; ; attempt++)
@@ -437,13 +456,20 @@ internal sealed partial class PersonalVault : IDisposable
             }
             staged = false;
             StorageCheckpoint("vault-replaced");
-            if (retainSession)
+            if (prepared != null)
             {
-                StoreInMemory(next);
+                var previous = sealedRows;
+                sealedRows = prepared;
+                prepared = null;
                 revision = image.Revision;
+                foreach (var row in previous) row.Clear();
             }
         }
-        finally { if (staged) File.Delete(temp); }
+        finally
+        {
+            if (prepared != null) foreach (var row in prepared) row.Clear();
+            if (staged) File.Delete(temp);
+        }
     }
 
     // One count, then five length-prefixed UTF-8 fields and one source ID per record.
