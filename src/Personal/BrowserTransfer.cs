@@ -4,9 +4,8 @@ using Product = Entryleaf.WindowsBrowserSources.Product;
 
 namespace Entryleaf;
 
-// An export destination for one visible import session. No directory enumeration,
-// profile access or monitoring of the user's Downloads folder.
-internal sealed class BrowserTransfer : IDisposable
+// An export destination for one visible import session.
+internal sealed partial class BrowserTransfer : IDisposable
 {
     readonly string directory;
     readonly long deadline;
@@ -20,12 +19,14 @@ internal sealed class BrowserTransfer : IDisposable
     {
         if (!Enum.IsDefined(source)) throw new ArgumentOutOfRangeException(nameof(source));
         LocalPath.Check(vaultDirectory);
+        if (!ProcessHardening.IsDirectoryHardened(vaultDirectory)) throw new IOException();
         directory = Path.Combine(vaultDirectory, "transfer-" + Guid.NewGuid().ToString("N"));
         if (Path.Exists(directory)) throw new IOException();
         Directory.CreateDirectory(directory);
         LocalPath.Check(directory);
         ProcessHardening.HardenDirectory(directory);
         Destination = Path.Combine(directory, source + ".csv");
+        lease = CreateReceipt(directory, Destination);
         deadline = now + 300_000;
     }
 
@@ -62,32 +63,14 @@ internal sealed class BrowserTransfer : IDisposable
         finally { Dispose(); }
     }
 
-    // Only invoked when the user explicitly clicks the post-import cleanup button.
-    internal static bool TryDeleteSelected(string path)
-    {
-        try
-        {
-            Csv.ValidateSelectedPath(path);
-            if (!File.Exists(path)) return false;
-            File.Delete(path);
-            return !File.Exists(path);
-        }
-        catch (Exception) { return false; }
-    }
-
     public void Dispose()
     {
         if (closed) return;
         closed = true;
         try
         {
-            LocalPath.Check(directory);
-            if (File.Exists(Destination))
-            {
-                LocalPath.Check(Destination);
-                File.Delete(Destination);
-            }
-            Directory.Delete(directory, recursive: false);
+            using (lease) RemoveExport(Destination);
+            Finish(directory);
         }
         catch (Exception) { CleanupFailed = true; }
     }

@@ -14,7 +14,7 @@ public partial class Shell
 {
     sealed partial class PersonalPage
     {
-        void Review(BrowserImport plan, string? selectedPath)
+        void Review(BrowserImport plan, SelectedExport? selection)
         {
             acceptingDrop = false;
             var added = plan.Added;
@@ -50,8 +50,8 @@ public partial class Shell
                 content.Children.Add(ToolText($"跳过的记录中，{plan.Ambiguous} 条在文件内存在同站同名的不同密码，其余网址无效、不受支持或密码为空。", 12.5, false, "Muted"));
             if (conflicts.Length > 0)
                 content.Children.Add(ToolText("冲突项默认保留原记录。勾选后将使用导入的整条记录，包括密码、网址和备注。", 13));
-            if (selectedPath != null)
-                content.Children.Add(ToolBanner("所选 CSV 仍含明文密码。确认导入后可一键删除该文件，或自行清理。", "Danger", "DangerSoft", "DangerBorder"));
+            if (selection != null)
+                content.Children.Add(ToolBanner("所选 CSV 仍含明文密码。取消或没有可导入记录时，请自行检查并清理原文件。", "Danger", "DangerSoft", "DangerBorder"));
 
             var actions = new WrapPanel();
             var commit = ActionButton("确认导入", "CommitPersonal", Commit, true);
@@ -132,9 +132,14 @@ public partial class Shell
                     await Task.Run(() => target.Save(rows));
                     if (Current)
                     {
-                        string note = selectedPath == null ? "" : " 如不再需要原始 CSV，可点击下方按钮立即删除。";
+                        bool offerCleanup = selection?.CanDelete == true;
+                        string note = selection == null ? "" : !offerCleanup
+                            ? " 无法确认原 CSV 的文件标识，请自行检查并清理明文文件。"
+                            : plan.Skipped > 0 || replacements.Count < conflicts.Length
+                                ? " 原 CSV 中有未导入的记录。请先核对这些记录，再清理明文文件。"
+                                : " 原 CSV 仍含明文密码。";
                         Home($"已从 {source} 新增 {added.Length} 条，替换 {replacements.Count} 条。" + note,
-                            justImported: source, cleanupCandidate: selectedPath);
+                            justImported: source, cleanupCandidate: offerCleanup ? selection : null);
                     }
                 }
                 catch (PersonalVaultChangedException)

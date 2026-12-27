@@ -4,6 +4,8 @@
     <Product>Entryleaf</Product>
     <Version>0.1.0</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <ContinuousIntegrationBuild Condition="'$(Configuration)' == 'Release'">true</ContinuousIntegrationBuild>
+    <PathMap Condition="'$(Configuration)' == 'Release'">$(MSBuildProjectDirectory)=/_/Entryleaf</PathMap>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <TargetFramework>net10.0-windows10.0.22000.0</TargetFramework>
     <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
@@ -17,8 +19,7 @@
     <Nullable>enable</Nullable>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon Condition="Exists('art/Entryleaf.ico')">art/Entryleaf.ico</ApplicationIcon>
-    <NuGetAudit>false</NuGetAudit>
-    <DefaultItemExcludes>$(DefaultItemExcludes);art/**;test/partner/**;test/qq/**;test/desktop/**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);art/**;test/partner/**;test/qq/**;test/desktop/**;test/release/**</DefaultItemExcludes>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)'=='Partner'">
     <DefineConstants>$(DefineConstants);PARTNER_CHECK</DefineConstants>
@@ -40,8 +41,15 @@
     <Compile Include="obj/kdbx-check/VaultDigest.g.cs" />
     <None Include="obj/kdbx-check/Entryleaf.Vault.exe" Link="Entryleaf.Vault.exe" CopyToOutputDirectory="Always" />
   </ItemGroup>
+  <ItemGroup Condition="'$(SelfContained)' == 'true' and '$(RuntimeIdentifier)' == 'win-x64'">
+    <None Include="obj/runtime-notices/Microsoft.NETCore.App.Runtime.win-x64-LICENSE.TXT;obj/runtime-notices/Microsoft.NETCore.App.Runtime.win-x64-THIRD-PARTY-NOTICES.TXT;obj/runtime-notices/Microsoft.WindowsDesktop.App.Runtime.win-x64-LICENSE"
+          Link="licenses/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
   <!-- Generate the digest before WPF's temporary assembly. Both compilations use it. -->
   <Target Name="BuildDemoVault" BeforeTargets="PrepareForBuild" Condition="'$(MSBuildProjectFile)' == 'Entryleaf.csproj'">
-    <Exec WorkingDirectory="$(MSBuildProjectDirectory)" Command="pwsh -NoProfile -File test/kdbx/check.ps1 -BuildVault" />
+    <PropertyGroup>
+      <VaultOption Condition="'$(UseSignedVault)' == 'true'">-UseSignedVault</VaultOption>
+    </PropertyGroup>
+    <Exec WorkingDirectory="$(MSBuildProjectDirectory)" Command="pwsh -NoProfile -File test/kdbx/check.ps1 -BuildVault $(VaultOption)" />
   </Target>
 </Project>

@@ -12,14 +12,14 @@ public partial class Shell
 {
     sealed partial class PersonalPage
     {
-        void Home(string message = "", Product? justImported = null, string? cleanupCandidate = null)
+        void Home(string message = "", Product? justImported = null, SelectedExport? cleanupCandidate = null)
         {
             acceptingDrop = false;
             var listings = store!.Listings;
             ShowPage($"已保存 {listings.Length} 个账号", "离开此页时会锁定个人库。导入不会更改浏览器中的密码。");
             Message(message);
 
-            if (!string.IsNullOrEmpty(cleanupCandidate))
+            if (cleanupCandidate != null)
             {
                 var cleanBox = new Border {
                     CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(1),
@@ -28,13 +28,13 @@ public partial class Shell
                 cleanBox.SetResourceReference(Border.BackgroundProperty, "DangerSoft");
                 cleanBox.SetResourceReference(Border.BorderBrushProperty, "DangerBorder");
                 var delete = ActionButton("删除明文 CSV", "DeleteImportedCsv", () => {
-                    bool removed = BrowserTransfer.TryDeleteSelected(cleanupCandidate);
-                    cleanBox.Visibility = Visibility.Collapsed;
-                    Message(removed ? "已删除刚才导入的明文 CSV 文件。" : "未能删除原文件（可能已被移动或正在占用），请自行检查并清理。", !removed);
+                    bool removed = cleanupCandidate.TryDelete();
+                    if (removed) cleanBox.Visibility = Visibility.Collapsed;
+                    Message(removed ? "已删除刚才导入的明文 CSV 文件。" : "未删除 CSV。原文件可能已移动、修改或被占用。请检查文件，关闭占用后可重试。", !removed);
                 });
                 delete.SetResourceReference(Control.ForegroundProperty, "Danger");
                 delete.SetResourceReference(Control.BorderBrushProperty, "DangerBorder");
-                cleanBox.Child = ToolRow("清理刚才导入的明文 CSV", "密码已安全加密入库，建议立即删除原明文文件。",
+                cleanBox.Child = ToolRow("清理刚才导入的明文 CSV", "核对记录后再删除。只会删除刚才读取且未发生变化的原文件。",
                     delete, "Danger");
                 content.Children.Add(cleanBox);
             }
@@ -58,6 +58,10 @@ public partial class Shell
             }
 
             owner.BrowserAvailability(content, browser => { if (!working && Active) Offer(browser); });
+            var controls = new WrapPanel();
+            if (listings.Length > 0) controls.Children.Add(ActionButton("创建加密备份…", "BackupPersonal", BackupPage));
+            controls.Children.Add(ActionButton("更改主密码…", "ChangeMaster", ChangeMasterPage));
+            content.Children.Add(controls);
             if (listings.Length == 0) return;
             ToolHeading(content, "按网站或用户名查找");
             var query = new TextBox { MaxLength = 128, IsUndoEnabled = false, Padding = new Thickness(12, 0, 12, 0),

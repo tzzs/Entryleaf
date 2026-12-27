@@ -19,6 +19,21 @@ public partial class Shell
 {
     PersonalPage? personal;
     string cleanupWarning = "";
+    const string PendingExport = @"接收目录可能仍有明文。请关闭导出窗口，检查 %LOCALAPPDATA%\Entryleaf\transfer-*，再重新打开个人库重试清理。";
+
+    void RecoverTransfers()
+    {
+        if (!interactiveSession || !Ready) return;
+        try { CheckTransfers(PersonalVault.DefaultDirectory); }
+        catch (Exception) { cleanupWarning = PendingExport; }
+        if (cleanupWarning.Length != 0) GateMessage.Text = cleanupWarning;
+    }
+
+    void CheckTransfers(string directory)
+    {
+        cleanupWarning = BrowserTransfer.Recover(directory, interactiveSession ? TransferClipboard.Recover : null)
+            ? "" : PendingExport;
+    }
 
     void StartPersonal(Product? source)
     {
@@ -30,7 +45,9 @@ public partial class Shell
         bool Foreground() => epoch == sessionEpoch && Ready && IsActive && Session.Foreground(this);
         try
         {
-            MountPersonal(new PersonalPage(this, PersonalVault.DefaultDirectory, Foreground, OpenBrowser, PickExport, ProcessHardening.CopyProtectedText), source);
+            var clipboard = new TransferClipboard();
+            MountPersonal(new PersonalPage(this, PersonalVault.DefaultDirectory, Foreground, OpenBrowser,
+                PickExport, clipboard.Copy, clipboard.Clear, PickBackup), source);
         }
         catch (Exception) { ClearVault("无法打开个人库目录，请检查本机存储权限。"); }
     }
@@ -56,12 +73,11 @@ public partial class Shell
         if (cleanupWarning.Length > 0) GateMessage.Text = cleanupWarning;
     }
 
-    static void OpenBrowser(Product browser, string path)
+    static void OpenBrowser(Product browser)
     {
-        // Only copy the destination, never a secret, and exclude from clipboard history/monitors.
-        ProcessHardening.CopyProtectedText(path);
-        var settings = WindowsBrowserSources.SettingsPage(browser) ?? throw new FileNotFoundException();
-        using var process = Process.Start(settings) ?? throw new IOException();
+        if (!WindowsBrowserSources.WithSettingsPage(browser, settings => {
+            using var process = Process.Start(settings) ?? throw new IOException();
+        })) throw new FileNotFoundException();
     }
 
     string? PickExport()
@@ -76,7 +92,8 @@ public partial class Shell
     // Keep the personal workflow inside the existing tool surface. The isolated UI checks
     // supply an empty test directory and replace external interactions with fixtures.
     sealed partial class PersonalPage(Shell owner, string directory, Func<bool> foreground,
-        Action<Product, string> launch, Func<string?> pick, Action<string> copy) : IDisposable
+        Action<Product> launch, Func<string?> pick, Action<string> copy, Action clearCopy,
+        Func<bool, string?> pickBackup) : IDisposable
     {
         readonly StackPanel content = new();
         readonly DispatcherTimer poll = new() { Interval = TimeSpan.FromMilliseconds(400) };
@@ -92,6 +109,7 @@ public partial class Shell
 
         internal void Begin(Panel body, Product? source)
         {
+            owner.CheckTransfers(directory);
             body.Children.Add(content);
             reveal.Tick += (_, _) => Conceal();
             poll.Tick += (_, _) => Receive();
@@ -110,8 +128,9 @@ public partial class Shell
             poll.Stop();
             transfer?.Dispose();
             if (transfer?.CleanupFailed == true)
-                owner.cleanupWarning = "临时文件可能仍在 %LOCALAPPDATA%\\Entryleaf 的 transfer- 子目录中，请检查并删除导出的明文 CSV。";
+                owner.cleanupWarning = PendingExport;
             transfer = null;
+            clearCopy();
         }
 
         public void Dispose()
@@ -160,13 +179,28 @@ public partial class Shell
             return button;
         }
 
-        void Gate(Product? source, bool create)
+        PasswordBox PasswordField(Panel form, string label, string id)
         {
-            string title = create ? "创建个人库" : "解锁个人库";
-            ShowPage(source.HasValue ? $"从 {source} 导入 · {title}" : title, create
-                ? "请设置 12–256 个字符的独立主密码。仅当前 Windows 账户可在本机打开。忘记主密码或失去该账户将无法恢复。"
+            var caption = ToolText(label, 12.5, true, "Muted");
+            caption.Margin = new Thickness(1, form.Children.Count == 0 ? 0 : 14, 0, 7);
+            form.Children.Add(caption);
+            var field = new PasswordBox { MaxLength = 257, Style = (Style)owner.FindResource("Field"),
+                Tag = owner.FindResource("LockGlyph") };
+            AutomationProperties.SetName(field, label);
+            AutomationProperties.SetAutomationId(field, id);
+            form.Children.Add(field);
+            return field;
+        }
+
+        void Gate(Product? source, bool create, string? backup = null)
+        {
+            string title = backup != null ? "从备份新建个人库" : create ? "创建个人库" : "解锁个人库";
+            ShowPage(source.HasValue ? $"从 {source} 导入 · {title}" : title, backup != null
+                ? "输入原备份口令，再设置一个不同的本机主密码。恢复会创建新库，不会覆盖已有个人库。"
+                : create
+                ? "请设置 12–256 个字符的独立主密码。仅当前 Windows 账户可在本机打开。请另存加密备份，防止丢失账户后无法恢复。"
                 : "输入本机个人库的主密码。演示库的测试口令不能用于解锁个人库。");
-            if (create) content.Children.Add(ToolBanner("开发版尚未通过独立安全审计，也没有备份恢复功能。建议仅用测试账号。", "Danger", "DangerSoft", "DangerBorder"));
+            content.Children.Add(ToolBanner("开发版尚未通过独立安全审计和真实环境验收。请仅使用测试账号。", "Danger", "DangerSoft", "DangerBorder"));
             var form = new StackPanel();
             var formCard = new Border {
                 Child = form, CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(1),
@@ -175,38 +209,45 @@ public partial class Shell
             formCard.SetResourceReference(Border.BackgroundProperty, "Card");
             formCard.SetResourceReference(Border.BorderBrushProperty, "SoftEdge");
             content.Children.Add(formCard);
-            PasswordBox Field(string label, string id)
-            {
-                var caption = ToolText(label, 12.5, true, "Muted");
-                caption.Margin = new Thickness(1, form.Children.Count == 0 ? 0 : 14, 0, 7);
-                form.Children.Add(caption);
-                var field = new PasswordBox { MaxLength = 256, Style = (Style)owner.FindResource("Field"),
-                    Tag = owner.FindResource("LockGlyph") };
-                AutomationProperties.SetName(field, label);
-                AutomationProperties.SetAutomationId(field, id);
-                form.Children.Add(field);
-                return field;
-            }
-            var master = Field("主密码", "PersonalMaster");
-            var repeat = create ? Field("再次输入主密码", "RepeatMaster") : null;
+            var recovery = backup != null ? PasswordField(form, "备份口令", "RecoveryKey") : null;
+            var master = PasswordField(form, backup == null ? "主密码" : "新主密码", "PersonalMaster");
+            var repeat = create ? PasswordField(form, "再次输入主密码", "RepeatMaster") : null;
             var button = ActionButton(title, "OpenPersonal", Open, true);
             button.HorizontalAlignment = HorizontalAlignment.Left;
             button.Margin = new Thickness(0, 18, 0, 0);
             form.Children.Add(button);
+            if (create && backup == null)
+                form.Children.Add(ActionButton("从加密备份恢复…", "RestorePersonal", () => {
+                    try
+                    {
+                        var file = pickBackup(false);
+                        if (file != null && Active) Gate(null, true, file);
+                    }
+                    catch (Exception) { if (Current) Message("无法选择备份文件。", true); }
+                }));
+            if (backup != null)
+                form.Children.Add(ActionButton("取消恢复", "CancelRestore", () => Gate(null, true)));
             form.PreviewKeyDown += (_, e) => {
                 if (e.Key != Key.Enter || e.OriginalSource is not PasswordBox || working || !Active) return;
                 e.Handled = true;
-                if (repeat != null && master.IsKeyboardFocused) repeat.Focus();
+                if (recovery?.IsKeyboardFocused == true) master.Focus();
+                else if (repeat != null && master.IsKeyboardFocused) repeat.Focus();
                 else Open();
             };
             async void Open()
             {
                 using var first = master.SecurePassword;
-                if (first.Length < 12) { Message("主密码至少需要 12 个字符。", true); if (owner.IsActive) master.Focus(); return; }
-                byte[] key = PasswordBytes(first);
+                if (first.Length is < 12 or > 256) { Message("主密码需要 12–256 个字符。", true); if (owner.IsActive) master.Focus(); return; }
+                byte[] key = [], recoveryKey = [];
                 PersonalVault? opened = null;
                 try
                 {
+                    key = PasswordBytes(first);
+                    if (recovery != null)
+                    {
+                        using var secret = recovery.SecurePassword;
+                        recoveryKey = PasswordBytes(secret);
+                    }
                     if (repeat != null)
                     {
                         using var second = repeat.SecurePassword;
@@ -219,23 +260,27 @@ public partial class Shell
                     form.IsEnabled = false;
                     master.Clear();
                     repeat?.Clear();
-                    Message(create ? "正在创建个人库…" : "正在解锁…");
-                    opened = await Task.Run(() => PersonalVault.Open(directory, key, create));
+                    recovery?.Clear();
+                    Message(backup != null ? "正在验证并恢复备份…" : create ? "正在创建个人库…" : "正在解锁…");
+                    opened = await Task.Run(() => backup == null ? PersonalVault.Open(directory, key, create)
+                        : PersonalVault.Restore(directory, backup, recoveryKey, key));
                     if (!Current) return;
                     if (!foreground()) { owner.ClearVault("窗口已切换，请重新打开个人库。"); return; }
                     store = opened;
                     opened = null;
                     if (source.HasValue) Offer(source.Value);
-                    else Home();
+                    else Home(backup == null ? "" : "已恢复到本机新库。请核对记录，并保留原加密备份。");
                 }
                 catch (Exception)
                 {
-                    if (Current) Message(create ? "无法创建个人库，请返回并检查文件或存储权限。" : "无法解锁。请核对主密码、Windows 账户和库文件。", true);
+                    if (Current) Message(backup != null ? "恢复失败。请检查备份、独立口令和存储权限，已有库不会被覆盖。"
+                        : create ? "无法创建个人库，请返回并检查文件或存储权限。" : "无法解锁。请核对主密码、Windows 账户和库文件。", true);
                 }
                 finally
                 {
                     opened?.Dispose();
                     CryptographicOperations.ZeroMemory(key);
+                    CryptographicOperations.ZeroMemory(recoveryKey);
                     working = false;
                     form.IsEnabled = true;
                 }
@@ -249,7 +294,7 @@ public partial class Shell
             try
             {
                 Marshal.Copy(ptr, characters, 0, characters.Length);
-                return Encoding.UTF8.GetBytes(characters);
+                return new UTF8Encoding(false, true).GetBytes(characters);
             }
             finally { Array.Clear(characters); Marshal.ZeroFreeGlobalAllocUnicode(ptr); }
         }

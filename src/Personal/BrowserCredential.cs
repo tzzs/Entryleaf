@@ -4,6 +4,12 @@ using Product = Entryleaf.WindowsBrowserSources.Product;
 
 namespace Entryleaf;
 
+// Stable IDs in both the DPAPI vault and portable backup. Shared with the storage checks.
+internal static partial class WindowsBrowserSources
+{
+    internal enum Product { Chrome = 0, Edge = 1 }
+}
+
 // Personal credentials never enter the demo catalog, suggestions or WPF data bindings.
 internal sealed record BrowserCredential(string Name, string Url, string Username, string Password,
     string Note, Product Source)

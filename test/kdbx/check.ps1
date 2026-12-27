@@ -1,5 +1,5 @@
 # Run in a fresh PowerShell process. Only -Prepare enables downloading.
-param([switch]$Prepare,[switch]$BuildVault)
+param([switch]$Prepare,[switch]$BuildVault,[switch]$UseSignedVault)
 $ErrorActionPreference = 'Stop'
 $project = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 Set-Location -LiteralPath $project
@@ -54,8 +54,13 @@ $env:GOPROXY='off'
 if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath go.sum).Hash -ne $before) {throw 'Dependency mismatch'}
 if ($BuildVault) {
     $helper = Join-Path $base 'Entryleaf.Vault.exe'
-    & $go build -mod=readonly -buildvcs=false -trimpath -o $helper ./cmd/demovault
-    if ($LASTEXITCODE -ne 0) {throw 'Demo backend build failed'}
+    if ($UseSignedVault) {
+        # Embed the final signed bytes. Rebuilding the helper here would invalidate its signature.
+        & "$project\.github\release\verify-signature.ps1" -Path $helper
+    } else {
+        & $go build -mod=readonly -buildvcs=false -trimpath -o $helper ./cmd/demovault
+        if ($LASTEXITCODE -ne 0) {throw 'Demo backend build failed'}
+    }
     $hash=(Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash
     $type='namespace Entryleaf; internal static class BuiltVault { internal const string SHA256="'+$hash+'"; }'
     $digest = Join-Path $base 'VaultDigest.g.cs'

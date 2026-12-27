@@ -21,11 +21,17 @@ public partial class Shell
     static int CheckBrowserImport()
     {
         var id = Guid.NewGuid();
-        string root = Path.Combine(AppContext.BaseDirectory, $"flow-{id:N}");
-        if (Path.Exists(root)) return 2;
-        Directory.CreateDirectory(root);
+        string root = Directory.CreateTempSubdirectory("Entryleaf-browser-").FullName;
+        try { return CheckBrowserImport(id, root); }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    static int CheckBrowserImport(Guid id, string root)
+    {
         LocalPath.Check(root);
-        string report = LoginPreviewDirectory("browser-" + id.ToString("N"));
+        ProcessHardening.HardenDirectory(root);
+        string report = File.Exists(Path.GetFullPath(@"..\..\..\..\Entryleaf.csproj", AppContext.BaseDirectory))
+            ? LoginPreviewDirectory("browser-" + id.ToString("N")) : root;
         using var log = new StreamWriter(File.Open(Path.Combine(report, "checks.txt"), FileMode.CreateNew, FileAccess.Write, FileShare.Read)) { AutoFlush = true };
         Console.WriteLine(report);
         void Note(string text) { Console.WriteLine(text); log.WriteLine(text); }
@@ -50,7 +56,19 @@ public partial class Shell
         string selected = Path.Combine(root, "selected.csv");
         try
         {
-            Require(ProcessHardening.HeapDumpsDisabled, "WER heap crash dumps disabled");
+            Require(ProcessHardening.HeapDumpsDisabled, "Windows Error Reporting no-heap flag set and read back");
+            var data = ProcessHardening.ProtectedText(selected);
+            bool Marker(string format, byte value) =>
+                data.GetData(format, autoConvert: false) is MemoryStream stream &&
+                stream.ToArray().AsSpan().SequenceEqual(new byte[] { value, 0, 0, 0 });
+            Require(data.GetData(DataFormats.UnicodeText, autoConvert: false) as string == selected &&
+                Marker("ExcludeClipboardContentFromMonitorProcessing", 1) &&
+                Marker("CanIncludeInClipboardHistory", 0) && Marker("CanUploadToCloudClipboard", 0),
+                "path object excludes clipboard history and cloud sync without touching the clipboard");
+            Require(data.GetData(ProcessHardening.TransferFormat, autoConvert: false) is MemoryStream tag &&
+                tag.ToArray().AsSpan().SequenceEqual(ProcessHardening.TransferTag(selected)) &&
+                !tag.ToArray().AsSpan().SequenceEqual(ProcessHardening.TransferTag(selected + ".other")),
+                "private cleanup marker binds the exact copied value");
             Require(ProcessHardening.ImageLoadHardened, "remote and non-system DLL image loads hardened");
             Require(ProcessHardening.ProcessDaclRestricted && ProcessHardening.ExternalVmReadBlocked(),
                 "process DACL blocks same-user PROCESS_VM_READ");
@@ -115,9 +133,11 @@ public partial class Shell
             {
                 bool denied = false;
                 try { Csv.ReadSelected(name); } catch (InvalidDataException) { denied = true; }
-                if (!denied || BrowserTransfer.TryDeleteSelected(name)) throw new InvalidOperationException("unsafe picker result");
+                bool manualDenied = false;
+                try { SelectedExport.Read(name, out _); } catch (InvalidDataException) { manualDenied = true; }
+                if (!denied || !manualDenied) throw new InvalidOperationException("unsafe picker result");
             }
-            Note("PASS | nonlocal, alternate streams, relative and non-CSV selections and deletes rejected");
+            Note("PASS | nonlocal, alternate streams, relative and non-CSV selections cannot produce a cleanup action");
         }
         catch (Exception ex) { Note($"FAIL | {phase} | {ex.GetType().Name} {ex.HResult:X8} | {ex.StackTrace?.Split('\n')[0]}"); return 1; }
 
@@ -126,6 +146,8 @@ public partial class Shell
             WindowStartupLocation = WindowStartupLocation.Manual, Left = SystemParameters.VirtualScreenLeft - 1600,
             Top = SystemParameters.VirtualScreenTop };
         string directory = Path.Combine(root, "personal");
+        string snapshot = Path.Combine(root, "personal.elbackup");
+        const string recovery = "SYNTHETIC-recovery-2026";
         const string master = "SYNTHETIC-personal-suite";
         bool permitted = true;
         bool browserUnavailable = false;
@@ -144,11 +166,13 @@ public partial class Shell
         void Mount(Product? browser = null)
         {
             Isolated();
-            var page = new PersonalPage(w, directory, () => permitted, (browser, path) => {
-                destination = path;
+            var page = new PersonalPage(w, directory, () => permitted, browser => {
                 if (browserUnavailable) throw new FileNotFoundException();
                 launched = browser;
-            }, () => selected, text => copied = text);
+            }, () => selected, text => {
+                copied = text;
+                if (Path.IsPathFullyQualified(text)) destination = text;
+            }, () => copied = null, _ => snapshot);
             w.MountPersonal(page, browser);
             w.UpdateLayout();
         }
@@ -222,6 +246,16 @@ public partial class Shell
                 await Until("TransferChrome");
                 await Click("TransferChrome");
                 Shot("chrome");
+                await Click("CopySettingsUrl");
+                Require(copied == "chrome://password-manager/settings" && launched == null && destination == null,
+                    "can navigate to settings before a timed transfer starts");
+                await Click("ReceiveExportOnly");
+                Require(launched == null && destination != null && copied == destination &&
+                    Directory.Exists(Path.GetDirectoryName(destination)), "path-only mode does not launch a browser");
+                await Click("CancelTransfer");
+                Require(copied == null && !Directory.Exists(Path.GetDirectoryName(destination)),
+                    "cancel retires path-only clipboard and folder");
+                await Click("TransferChrome");
                 await Click("ReceiveExport");
                 Require(launched == Product.Chrome && destination != null, "Chrome requested by explicit action");
                 Require(Find<Button>("PickExport") == null && Elements<TextBox>(w.ToolPanel).Any(t => t.IsVisible &&
@@ -234,13 +268,13 @@ public partial class Shell
                 Require(copied == "chrome://password-manager/settings", "one-click copy settings address works");
                 WriteFixture(destination!, chrome + "\"unfinished");
                 await Until("ReceiveExport");
-                Require(Shows("引号有误") && !Shows("SYNTHETIC-") && !Shows("garden.example") && !File.Exists(destination) &&
+                Require(copied == null && Shows("引号有误") && !Shows("SYNTHETIC-") && !Shows("garden.example") && !File.Exists(destination) &&
                     Reopen().Length == 0, "invalid final row cleared without exposing or saving earlier rows");
                 await Click("ReceiveExport");
                 permitted = false;
                 WriteFixture(destination!, chrome);
                 await Until("return to window", () => Shows("文件已接收"));
-                Require(!File.Exists(destination) && !Shows("garden.example") && Find<Button>("CommitPersonal") == null,
+                Require(copied == null && !File.Exists(destination) && !Shows("garden.example") && Find<Button>("CommitPersonal") == null,
                     "background receipt removes the export but keeps sites and review actions hidden");
                 permitted = true;
                 await Until("CommitPersonal");
@@ -272,6 +306,8 @@ public partial class Shell
                 Require(Elements<TextBox>(w.ToolPanel).Any(t => t.IsVisible && t.IsReadOnly && t.Text == destination),
                     "manual fallback exposes this request's exact destination");
                 WriteFixture(destination!, edge);
+                Require(!w.personal!.TryImportDroppedPath(destination!) && File.Exists(destination),
+                    "automatic target cannot become a manual selection");
                 await Click("CancelTransfer");
                 Require(!File.Exists(destination) && Reopen().SequenceEqual(initial), "cancel while waiting removes only the pending transfer");
                 await Click("TransferEdge");
@@ -317,6 +353,23 @@ public partial class Shell
                     merged[1] == initial[1] && merged[2].Username == "synthetic-fern", "one replacement, one duplicate, one addition");
                 await Click("CloseTools");
                 Require(!w.ToolsOpen && w.personal == null && w.Gate.IsVisible, "return locks personal session");
+                using (var pending = new BrowserTransfer(directory, Product.Chrome, 0))
+                {
+                    using (var writer = File.Open(pending.Destination, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        writer.Write(Encoding.UTF8.GetBytes(chrome));
+                        pending.Dispose();
+                        Mount();
+                        Require(Shows("接收目录可能仍有明文") && File.Exists(pending.Destination),
+                            "reopening with an occupied export warns before unlock");
+                        await Click("CloseTools");
+                    }
+                    Mount();
+                    Require(!Shows("接收目录可能仍有明文") && !File.Exists(pending.Destination) &&
+                        File.ReadAllText(selected) == edge && Reopen().SequenceEqual(merged),
+                        "reopening after the writer exits removes only the pending export");
+                    await Click("CloseTools");
+                }
                 Mount(Product.Edge);
                 Find<PasswordBox>("PersonalMaster")!.Password = master;
                 await Click("OpenPersonal");
@@ -338,10 +391,51 @@ public partial class Shell
                 await Click("CommitPersonal");
                 await Until("DeleteImportedCsv");
                 Require(File.Exists(dropped) && Reopen().Length == 4, "dropped CSV retained until user clicks explicit delete");
+                string original = File.ReadAllText(dropped);
+                File.Move(dropped, dropped + ".first");
+                WriteFixture(dropped, "other test CSV");
+                await Click("DeleteImportedCsv");
+                Require(File.ReadAllText(dropped) == "other test CSV" && Shows("未删除 CSV"),
+                    "replacing the manual selection cannot delete an unrelated file");
+                File.WriteAllText(dropped, original);
+                await Click("DeleteImportedCsv");
+                Require(File.Exists(dropped), "a byte-identical replacement has a different file identity");
+                File.Move(dropped + ".first", dropped, overwrite: true);
+                File.WriteAllText(dropped, original.Replace("synthetic-drop", "synthetic-edit"));
+                await Click("DeleteImportedCsv");
+                Require(File.ReadAllText(dropped).Contains("synthetic-edit"), "same-size edits prevent manual cleanup");
+                File.WriteAllText(dropped, original);
+                using (File.OpenRead(dropped))
+                {
+                    await Click("DeleteImportedCsv");
+                    Require(File.Exists(dropped) && Find<Button>("DeleteImportedCsv") != null,
+                        "busy manual selection remains available for retry");
+                }
                 await Click("DeleteImportedCsv");
                 merged = Reopen();
                 Require(!File.Exists(dropped) && Find<Button>("DeleteImportedCsv") == null && merged.Length == 4,
                     "explicit cleanup deletes the dropped plaintext CSV without altering vault");
+                await Click("BackupPersonal");
+                Find<PasswordBox>("ConfirmCurrentMaster")!.Password = master + "x";
+                Find<PasswordBox>("BackupKey")!.Password = recovery;
+                Find<PasswordBox>("RepeatBackupKey")!.Password = recovery + "x";
+                await Click("SavePersonalBackup");
+                Require(!File.Exists(snapshot) && Shows("两次输入不一致"), "mismatched recovery key refuses backup");
+                Find<PasswordBox>("RepeatBackupKey")!.Password = recovery;
+                permitted = false;
+                await Click("SavePersonalBackup");
+                Require(!File.Exists(snapshot), "background backup refused");
+                permitted = true;
+                await Click("SavePersonalBackup");
+                await Until("backup authorization rejection", () => Shows("备份失败"));
+                Require(!File.Exists(snapshot) && Elements<PasswordBox>(w.ToolPanel).All(p => p.Password.Length == 0),
+                    "incorrect master blocks export and clears the backup form");
+                Find<PasswordBox>("ConfirmCurrentMaster")!.Password = master;
+                Find<PasswordBox>("BackupKey")!.Password = recovery;
+                Find<PasswordBox>("RepeatBackupKey")!.Password = recovery;
+                await Click("SavePersonalBackup");
+                await Until("BackupPersonal");
+                Require(File.Exists(snapshot) && Shows("已保存并回读核对"), "verified portable snapshot from personal page");
                 w.Width = 860;
                 w.Theme.SelectedIndex = 3;
                 w.UpdateLayout();
@@ -376,8 +470,46 @@ public partial class Shell
                 await Click("TransferEdge");
                 await Click("ReceiveExport");
                 WriteFixture(destination!, edge);
-                Require(w.CheckIdle(w.lastInteraction + 300_000) && !File.Exists(destination) &&
+                Require(w.CheckIdle(w.lastInteraction + 300_000) && copied == null && !File.Exists(destination) &&
                     w.personal == null && !w.ToolsOpen && Reopen().SequenceEqual(merged), "idle lock revokes pending transfer without changing saved entries");
+                directory = Path.Combine(root, "new-account");
+                Mount();
+                await Click("RestorePersonal");
+                Find<PasswordBox>("RecoveryKey")!.Password = recovery + "x";
+                Find<PasswordBox>("PersonalMaster")!.Password = master;
+                Find<PasswordBox>("RepeatMaster")!.Password = master;
+                await Click("OpenPersonal");
+                await Until("restore rejection", () => Shows("恢复失败"));
+                Require(!PersonalVault.Exists(directory), "wrong backup password creates no personal vault");
+                Find<PasswordBox>("RecoveryKey")!.Password = recovery;
+                Find<PasswordBox>("PersonalMaster")!.Password = master;
+                Find<PasswordBox>("RepeatMaster")!.Password = master;
+                await Click("OpenPersonal");
+                await Until("FindPersonal", () => Find<TextBox>("FindPersonal") != null);
+                Require(Reopen().SequenceEqual(merged) && !Shows("SYNTHETIC-"), "restore matches every field and masks contents");
+                await Click("ChangeMaster");
+                const string changed = "SYNTHETIC-updated-personal-suite";
+                Find<PasswordBox>("ConfirmCurrentMaster")!.Password = master;
+                Find<PasswordBox>("NewMaster")!.Password = changed;
+                Find<PasswordBox>("RepeatNewMaster")!.Password = changed + "x";
+                await Click("SaveNewMaster");
+                Require(Shows("两次输入不一致") && Reopen().SequenceEqual(merged), "master confirmation mismatch");
+                Find<PasswordBox>("RepeatNewMaster")!.Password = changed;
+                await Click("SaveNewMaster");
+                await Until("master change closes session", () => w.personal == null && !w.ToolsOpen);
+                Require(Find<Button>("RevealPersonal0") == null, "master change locks the personal vault");
+                Mount();
+                Find<PasswordBox>("PersonalMaster")!.Password = master;
+                await Click("OpenPersonal");
+                await Until("old master refused", () => Shows("无法解锁"));
+                Find<PasswordBox>("PersonalMaster")!.Password = changed;
+                await Click("OpenPersonal");
+                await Until("FindPersonal", () => Find<TextBox>("FindPersonal") != null);
+                Require(Shows("garden.example") && !Shows("SYNTHETIC-"), "new master reopens masked directory");
+                bool sessionHandled = false;
+                w.Message(IntPtr.Zero, 0x02B1, 0, 0, ref sessionHandled);
+                Require(w.personal == null && !w.ToolsOpen && Find<Button>("RevealPersonal0") == null,
+                    "session change revokes restored vault");
                 Note("PASS | isolated non-activated WPF, no live browser, credentials, system picker or clipboard used");
                 app.Shutdown(0);
             }

@@ -1,0 +1,203 @@
+# Run after a self-contained publish. Use real registration only on a disposable hosted VM.
+param([Parameter(Mandatory)][string]$Compiler, [switch]$Hosted)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+if ($Hosted -and ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+    $env:RUNNER_OS -ne 'Windows')) { throw 'Full installer checks require a disposable hosted Windows runner' }
+if (!$IsWindows) { throw 'Windows required' }
+Set-Location -LiteralPath "$PSScriptRoot\..\.."
+$compilerPath = (Resolve-Path -LiteralPath $Compiler).Path
+$app = (Resolve-Path -LiteralPath '.\bin\publish\win-x64').Path
+$root = [IO.Directory]::CreateTempSubdirectory('Entryleaf-setup-').FullName
+Write-Host "Installer test directory $root"
+$previous = Join-Path $root 'previous'
+$target = Join-Path $root 'installed'
+$old = '0.0.0-test.1'
+$new = '0.0.0-test.2'
+dotnet publish Entryleaf.csproj -c Release -r win-x64 --self-contained true --no-restore "-p:Version=$old" -p:UseSharedCompilation=false -o $previous
+if ($LASTEXITCODE) { throw 'Cannot build comparison application' }
+if ((Get-FileHash "$previous\Entryleaf.dll").Hash -eq (Get-FileHash "$app\Entryleaf.dll").Hash) {
+    throw 'Upgrade requires two different builds'
+}
+foreach ($version in $old,$new) {
+    $source = if ($version -eq $old) { $previous } else { $app }
+    $options = @('/Q', "/DAppVersion=$version", "/DSourceDir=$source", "/DOutputDir=$root")
+    if (!$Hosted) { $options += '/DIsolatedInstallCheck=1' }
+    & $compilerPath @options .\installer\Entryleaf.iss
+    if ($LASTEXITCODE) { throw 'Installer compilation failed' }
+}
+
+function Invoke-InstallerCheck([string]$Version, [string]$Step, [string]$BlockedFile) {
+    $setup = Join-Path $root "Entryleaf-$Version-win-x64-setup.exe"
+    $options = @('/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS',
+        '/NOCLOSEAPPLICATIONS', '/NORESTARTAPPLICATIONS', "/DIR=""$target""", "/LOG=""$root\$Step.log""")
+    if ($Hosted) { $options += '/CURRENTUSER' }
+    $process = Start-Process -FilePath $setup -ArgumentList $options -WindowStyle Hidden -Wait -PassThru
+    if ($BlockedFile) {
+        $expected = "Upgrade stopped before replacing files: $BlockedFile"
+        if (!$process.ExitCode -or !(Select-String -LiteralPath "$root\$Step.log" -SimpleMatch $expected -Quiet)) {
+            throw 'Locked-file upgrade did not stop as expected'
+        }
+    } elseif ($process.ExitCode) { throw "Setup failed during $Step ($($process.ExitCode))" }
+    elseif (!(Select-String -LiteralPath "$root\$Step.log" -SimpleMatch 'Entryleaf installation verified' -Quiet) -or
+        (Select-String -LiteralPath "$root\$Step.log" -SimpleMatch 'Exception message:' -Quiet)) {
+        throw "Setup skipped verification or suppressed an error during $Step"
+    }
+}
+
+# A hard stop can leave a preallocated Inno write in the installation root.
+# Recognize only a byte-for-byte prefix of a package file followed by zeroes.
+# Setup must not delete a partial file on this heuristic. The test records its
+# identity at the interruption so it cannot excuse new files after repair.
+$fragments = @{}
+function Record-InterruptedWrites {
+    $payload = Get-ChildItem -LiteralPath $app -File -Force | Where-Object Extension -ne '.pdb'
+    foreach ($file in Get-ChildItem -LiteralPath $target -File -Force -Filter 'is-*.tmp') {
+        if ($file.Name -cnotmatch '^is-[A-Z0-9]{10}\.tmp$' -or $file.FullName -eq $unrelated -or
+            ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Length -gt 32MB) { continue }
+        $bytes = [IO.File]::ReadAllBytes($file.FullName)
+        $used = $bytes.Length
+        while ($used -and !$bytes[$used-1]) { $used-- }
+        if ($used -lt 4096 -or $used -eq $bytes.Length) { continue }
+        foreach ($source in $payload) {
+            if ($source.Length -ne $bytes.Length) { continue }
+            $expected = [IO.File]::ReadAllBytes($source.FullName)
+            if ([Linq.Enumerable]::SequenceEqual($expected, $bytes)) { continue }
+            [Array]::Clear($expected, $used, $expected.Length - $used)
+            if ([Linq.Enumerable]::SequenceEqual($expected, $bytes)) {
+                $fragments[$file.FullName] = (Get-FileHash -LiteralPath $file.FullName).Hash
+                Write-Host "Interrupted temporary write of $($source.Name), $used bytes before zero padding"
+                break
+            }
+        }
+    }
+}
+
+function Stop-TestUpgrade {
+    # Only the installer we just built, in a disposable hosted VM. Keep the process
+    # handle open to avoid acting on a recycled PID. Never kill a process by name.
+    if (!$Hosted) { throw 'Requires a disposable installer test VM' }
+    $name = "Entryleaf-$new-win-x64-setup"
+    $nextHash = (Get-FileHash -LiteralPath "$app\Entryleaf.dll").Hash
+    $argsForSetup = @('/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/NORESTART',
+        '/NOICONS', '/NOCLOSEAPPLICATIONS', '/NORESTARTAPPLICATIONS', "/DIR=""$target""", "/LOG=""$root\interrupt.log""")
+    $parent = Start-Process -FilePath "$root\$name.exe" -ArgumentList $argsForSetup -WindowStyle Hidden -PassThru
+    $child = $null
+    try {
+        $deadline = [datetime]::UtcNow.AddSeconds(45)
+        while (!$parent.HasExited -and [datetime]::UtcNow -lt $deadline) {
+            $workers = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($parent.Id)" |
+                Where-Object { $_.Name -in "$name.tmp", 'setup.tmp' })
+            if ($workers.Count -eq 1) {
+                $worker = $workers[0]
+                $child = [Diagnostics.Process]::GetProcessById($worker.ProcessId)
+                $null = $child.Handle
+                if (!$worker.ExecutablePath.StartsWith("$env:TEMP\is-", [StringComparison]::OrdinalIgnoreCase) -or
+                    $worker.ExecutablePath -ine $child.MainModule.FileName -or $parent.SessionId -ne $child.SessionId -or
+                    $child.StartTime -lt $parent.StartTime.AddSeconds(-1)) { throw 'Unexpected installer worker' }
+                break
+            }
+            Start-Sleep -Milliseconds 25
+        }
+        if (!$child) { throw 'Cannot identify the installer worker' }
+        while (!$child.HasExited -and !$parent.HasExited -and [datetime]::UtcNow -lt $deadline) {
+            # Allow the installer to replace the file while we check its version.
+            try {
+                $file = [IO.File]::Open("$target\Entryleaf.dll", 'Open', 'Read', 'ReadWrite, Delete')
+                try { $hash = (Get-FileHash -InputStream $file).Hash } finally { $file.Dispose() }
+            } catch [IO.IOException] { continue }
+            if ($hash -ceq $nextHash) {
+                $child.Kill()
+                if (!$child.WaitForExit(20000) -or !$parent.WaitForExit(30000) -or
+                    (Test-Path -LiteralPath "$target\Entryleaf.exe")) { throw 'An interrupted installation is launchable' }
+                Record-InterruptedWrites
+                Write-Host 'PASS | interrupted during replacement, launcher withheld'
+                return
+            }
+            Start-Sleep -Milliseconds 10
+        }
+        throw 'Missed the installer interruption point'
+    } finally {
+        if ($child) { $child.Dispose() }
+        $parent.Dispose()
+    }
+}
+
+function Assert-InstalledPayload([string]$Source, [string]$Step, [string]$SymbolsHash) {
+    $expected = Get-ChildItem -LiteralPath $Source -File -Recurse -Force | Where-Object Extension -ne '.pdb'
+    foreach ($file in $expected) {
+        $relative = [IO.Path]::GetRelativePath($Source, $file.FullName)
+        $installed = Join-Path $target $relative
+        if ((Get-FileHash -LiteralPath $file.FullName).Hash -cne (Get-FileHash -LiteralPath $installed).Hash) {
+            throw "Unexpected $relative after $Step"
+        }
+    }
+    $files = @(Get-ChildItem -LiteralPath $target -Recurse -File -Force)
+    if ($Hosted) {
+        foreach ($path in $fragments.Keys) {
+            if ((Get-FileHash -LiteralPath $path).Hash -cne $fragments[$path]) {
+                throw "Interrupted write changed after $Step"
+            }
+        }
+        $files = @($files | Where-Object {
+            !$fragments.ContainsKey($_.FullName) -and
+                !($_.DirectoryName -eq $target -and $_.Name -match '^unins\d+\.(exe|dat|msg)$')
+        })
+    }
+    if ($SymbolsHash) {
+        if ((Get-FileHash -LiteralPath $symbols).Hash -cne $SymbolsHash) { throw "Unexpected symbols after $Step" }
+        $files = @($files | Where-Object FullName -ne $symbols)
+    }
+    if ($files.Count -ne $expected.Count) { throw "Unexpected files after $Step" }
+    foreach ($test in '--check-release-files','--check-personal-vault') {
+        dotnet "$target\Entryleaf.dll" $test
+        if ($LASTEXITCODE) { throw "Application failed after $Step" }
+    }
+    Write-Host "PASS | $Step ($($expected.Count) files verified)"
+}
+
+Invoke-InstallerCheck $old 'install'
+Assert-InstalledPayload $previous 'install'
+# Recreate the former installer layout. A failed upgrade must preserve all old
+# bytes even when the locked file is late in the installation order.
+$symbols = Join-Path $target 'Entryleaf.pdb'
+[IO.File]::Copy((Join-Path $previous 'Entryleaf.pdb'), $symbols)
+$symbolHash = (Get-FileHash -LiteralPath $symbols).Hash
+foreach ($relative in 'Entryleaf.exe','Entryleaf.dll','Entryleaf.Vault.exe','zh-Hant\PresentationCore.resources.dll') {
+    $held = [IO.File]::Open((Join-Path $target $relative), 'Open', 'Read', 'None')
+    try { Invoke-InstallerCheck $new "locked-$([IO.Path]::GetFileName($relative))" $relative }
+    finally { $held.Dispose() }
+    Assert-InstalledPayload $previous "failed upgrade ($relative)" $symbolHash
+}
+if ($Hosted) {
+    # Same temporary naming convention, same executable prefix, different content.
+    $unrelated = Join-Path $target 'is-QA12345678.tmp'
+    $copy = [IO.File]::ReadAllBytes("$target\unins000.exe")
+    $copy[-1] = $copy[-1] -bxor 1
+    $fixture = [IO.File]::Open($unrelated, 'CreateNew', 'Write', 'None')
+    try { $fixture.Write($copy) } finally { $fixture.Dispose() }
+    $unchanged = (Get-FileHash -LiteralPath $unrelated).Hash
+    Stop-TestUpgrade
+}
+Invoke-InstallerCheck $new 'upgrade'
+if ($Hosted) {
+    if ((Get-FileHash -LiteralPath $unrelated).Hash -cne $unchanged) { throw 'Unrelated temporary file changed' }
+    [IO.File]::Delete($unrelated)
+}
+Assert-InstalledPayload $app 'upgrade'
+Invoke-InstallerCheck $old 'rollback'
+Assert-InstalledPayload $previous 'rollback'
+# A changed PDB can retain the same CodeView ID. Never remove it just because its name matches.
+$altered = [IO.File]::ReadAllBytes((Join-Path $previous 'Entryleaf.pdb'))
+$altered[-1] = $altered[-1] -bxor 1
+[IO.File]::WriteAllBytes($symbols, $altered)
+$alteredHash = (Get-FileHash -LiteralPath $symbols).Hash
+Invoke-InstallerCheck $new 'preserve-unrelated'
+Assert-InstalledPayload $app 'preserve unrelated file' $alteredHash
+[IO.File]::Delete($symbols)
+if ($Hosted) {
+    $uninstaller = Join-Path $target 'unins000.exe'
+    $process = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -WindowStyle Hidden -Wait -PassThru
+    if ($process.ExitCode -or (Test-Path -LiteralPath "$target\Entryleaf.exe")) { throw 'Uninstall failed' }
+    Write-Host 'PASS | uninstall'
+}

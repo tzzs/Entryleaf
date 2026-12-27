@@ -10,9 +10,54 @@ namespace Entryleaf;
 
 internal static class PersonalVaultChecks
 {
+    // The storage suite needs a Windows user profile for DPAPI, but no WPF desktop.
+    internal static int RunIsolated()
+    {
+        try
+        {
+            var root = Directory.CreateTempSubdirectory("Entryleaf-check-");
+            LocalPath.Check(root.FullName);
+            try
+            {
+                Run(root.FullName);
+                CheckDemoIsolation(root.FullName);
+            }
+            finally { root.Delete(recursive: true); }
+            Console.WriteLine("PASS | Personal vault storage, ACLs, tamper rejection, concurrent saves, encrypted recovery and transfer cleanup");
+            return 0;
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"FAIL | Personal vault | {error.GetType().Name} | {error.Message}");
+            return 1;
+        }
+    }
+
     static void Check(bool ok, string step)
     {
         if (!ok) throw new InvalidOperationException(step);
+    }
+
+    static void CheckDemoIsolation(string root)
+    {
+        string profile = Path.Combine(root, "user");
+        string local = Path.Combine(profile, "local");
+        string current = Path.Combine(local, "Entryleaf-Demo");
+        string anotherUser = Path.Combine(root, "user2", "app");
+        string shared = Path.Combine(root, "Program Files", "Entryleaf");
+        string install = Path.Combine(local, "Programs", "Entryleaf");
+        Directory.CreateDirectory(Path.Combine(shared, "demo-data"));
+        Directory.CreateDirectory(Path.Combine(anotherUser, "demo-data"));
+        Check(DemoStorage.UserDirectory(shared, local, profile) == current, "shared app must use per-user demo data");
+        Check(DemoStorage.UserDirectory(anotherUser, local, profile) == current, "profile prefix is not the same user");
+        Check(DemoStorage.UserDirectory(install, local, profile) == current, "new user install");
+        Check(DemoStorage.UserDirectory(shared, "", profile) == null, "missing user data must not use working directory");
+        string legacy = Directory.CreateDirectory(Path.Combine(install, "demo-data")).FullName;
+        Check(DemoStorage.UserDirectory(install, local, profile) == legacy, "preserve pre-existing user demo");
+        Check(!Directory.Exists(Path.Combine(local, "Entryleaf")), "demo paths must not create a personal store");
+        var flow = Guid.NewGuid();
+        Check(new DemoStorage(flow).DataDirectory == Path.Combine(AppContext.BaseDirectory, $"flow-{flow:N}"),
+            "test flow must stay separate");
     }
 
     static T Reject<T>(Action operation, string step) where T : Exception
@@ -41,7 +86,15 @@ internal static class PersonalVaultChecks
         Reject<IOException>(() => Open(true, new string('a', 11)).Dispose(), "short passphrase");
         Reject<IOException>(() => Open(true, new string('b', 1025)).Dispose(), "long passphrase");
         Reject<IOException>(() => Open().Dispose(), "missing vault");
+        string inherited = Directory.CreateDirectory(Path.Combine(emptyTestDirectory, "inherited")).FullName;
+        Reject<IOException>(() => PersonalVault.Open(inherited, Encoding.UTF8.GetBytes(phrase), true).Dispose(),
+            "existing unprotected directory rejected");
+        Reject<IOException>(() => new BrowserTransfer(inherited, Product.Edge, 0).Dispose(),
+            "no export into unprotected directory");
+        Check(!Directory.EnumerateFileSystemEntries(inherited).Any() &&
+            !ProcessHardening.IsDirectoryHardened(inherited), "no files or permission changes on refusal");
         using var first = Open(create: true);
+        CheckTransferRecovery(emptyTestDirectory);
         Check(first.Rows.Length == 0 && PersonalVault.Exists(directory), "create empty vault");
         Check(ProcessHardening.IsDirectoryHardened(directory), "vault directory NTFS ACL restricted");
         using (var empty = Open()) Check(empty.Rows.Length == 0, "reopen empty vault");
@@ -67,6 +120,8 @@ internal static class PersonalVaultChecks
         Check(revealed.Username == chrome.Username && revealed.Password == chrome.Password && revealed.Note == chrome.Note,
             "on-demand single-entry memory decryption");
         byte[] original = File.ReadAllBytes(path);
+        CheckBackups(emptyTestDirectory, first, expected, Encoding.UTF8.GetBytes(phrase));
+        CheckChangeMaster(emptyTestDirectory, expected);
         foreach (string text in new[] { phrase, chrome.Url, chrome.Username, chrome.Password, chrome.Note, edge.Password })
             Check(original.AsSpan().IndexOf(Encoding.UTF8.GetBytes(text)) < 0 &&
                 original.AsSpan().IndexOf(Encoding.Unicode.GetBytes(text)) < 0, "no plaintext fields");
@@ -101,6 +156,8 @@ internal static class PersonalVaultChecks
         var stale = won[0] ? second : first;
         var persisted = won[0] ? chrome : edge;
         Reject<PersonalVaultChangedException>(() => stale.Save([]), "stale writer cannot retry blindly");
+        Reject<PersonalVaultChangedException>(() => stale.Backup(Path.Combine(directory, "old.elbackup"),
+            "SYNTHETIC-recovery-1"u8.ToArray(), Encoding.UTF8.GetBytes(phrase)), "stale snapshot cannot be backed up");
         Check(winner.Rows.Single() == persisted && stale.Rows.SequenceEqual(expected), "independent sessions");
         winner.Dispose();
         Reject<ObjectDisposedException>(() => _ = winner.Rows, "closed session cannot read");
@@ -108,6 +165,7 @@ internal static class PersonalVaultChecks
         Reject<ObjectDisposedException>(() => winner.Search("garden"), "closed session cannot search");
         Reject<ObjectDisposedException>(() => _ = winner.Reveal(0), "closed session cannot reveal");
         Reject<ObjectDisposedException>(() => winner.Save([]), "closed session cannot write");
+        Reject<ObjectDisposedException>(() => winner.Backup("", [], []), "closed session cannot export");
 
         using var observer = Open();
         Check(observer.Rows.Single() == persisted, "winning version survives reopen");
@@ -140,5 +198,123 @@ internal static class PersonalVaultChecks
         using var cleared = Open();
         Check(cleared.Rows.Length == 0 && cleared.Search("garden").Length == 0 &&
             !Directory.EnumerateFiles(directory, "*.tmp").Any(), "clear and clean up");
+    }
+
+    static void CheckChangeMaster(string root, BrowserCredential[] rows)
+    {
+        byte[] password = "SYNTHETIC-old-master"u8.ToArray(), next = "SYNTHETIC-new-master"u8.ToArray();
+        string folder = Path.Combine(root, "change"), file = Path.Combine(folder, "personal.vault");
+        using var active = PersonalVault.Open(folder, password, true);
+        active.Save(rows);
+        using var stale = PersonalVault.Open(folder, password, false);
+        var before = File.ReadAllBytes(file);
+        Reject<IOException>(() => active.ChangeMaster(next, password), "master authorization");
+        Reject<IOException>(() => active.ChangeMaster(password, password), "unchanged key");
+        Reject<IOException>(() => active.ChangeMaster(password, "过短口令"u8.ToArray()), "short key in characters");
+        Check(before.SequenceEqual(File.ReadAllBytes(file)), "refused changes leave original intact");
+        active.ChangeMaster(password, next);
+        Reject<ObjectDisposedException>(() => _ = active.Rows, "master change closes session");
+        Reject<PersonalVaultChangedException>(() => stale.ChangeMaster(password, next), "stale master change");
+        Reject<PersonalVaultChangedException>(() => stale.Save([]), "old session cannot replace new vault");
+        Reject<IOException>(() => PersonalVault.Open(folder, password, false).Dispose(), "old master no longer unlocks");
+        using var opened = PersonalVault.Open(folder, next, false);
+        var after = File.ReadAllBytes(file);
+        Check(opened.Rows.SequenceEqual(rows) && !before.AsSpan(8, 32).SequenceEqual(after.AsSpan(8, 32)),
+            "all rows under fresh salt");
+    }
+
+    static void CheckTransferRecovery(string root)
+    {
+        ProcessHardening.HardenDirectory(root);
+        string selected = Path.Combine(root, "selected.csv");
+        File.WriteAllText(selected, "SYNTHETIC-ORIGINAL");
+        using var live = new BrowserTransfer(root, Product.Edge, 0);
+        File.WriteAllText(live.Destination, "SYNTHETIC-LIVE");
+        Check(BrowserTransfer.Recover(root) && File.Exists(live.Destination), "active transfer survives cleanup");
+        using var interrupted = new BrowserTransfer(root, Product.Chrome, 0);
+        using (var writer = File.Open(interrupted.Destination, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            writer.Write("SYNTHETIC-PENDING"u8);
+            interrupted.Dispose();
+            Check(interrupted.CleanupFailed && !BrowserTransfer.Recover(root), "busy CSV stays pending");
+        }
+        Check(BrowserTransfer.Recover(root) && !File.Exists(interrupted.Destination) &&
+            File.Exists(live.Destination) && File.ReadAllText(selected) == "SYNTHETIC-ORIGINAL",
+            "only abandoned CSV removed once writer closes");
+        using var delayed = new BrowserTransfer(root, Product.Edge, 0);
+        string partial = delayed.Destination + ".partial";
+        File.WriteAllText(partial, "SYNTHETIC-LATE");
+        delayed.Dispose();
+        Check(!BrowserTransfer.Recover(root) && File.Exists(partial), "do not touch browser staging files");
+        File.Move(partial, delayed.Destination);
+        Check(BrowserTransfer.Recover(root) && !File.Exists(delayed.Destination), "late rename cleaned on retry");
+        string other = Directory.CreateDirectory(Path.Combine(root, $"transfer-{Guid.NewGuid():N}")).FullName;
+        ProcessHardening.HardenDirectory(other);
+        string legacy = Path.Combine(other, "Edge.csv");
+        File.WriteAllText(legacy, "SYNTHETIC-NOT-OURS");
+        Check(!BrowserTransfer.Recover(root) && File.Exists(legacy), "unmarked original retained with warning");
+        File.WriteAllText(other + ".pending", "invalid");
+        Check(!BrowserTransfer.Recover(root) && File.Exists(legacy), "invalid receipt never authorizes deletion");
+        using var original = new BrowserTransfer(root, Product.Edge, 0);
+        File.WriteAllText(original.Destination + ".partial", "SYNTHETIC-PENDING");
+        original.Dispose();
+        File.Copy(Path.GetDirectoryName(original.Destination) + ".pending", other + ".pending", overwrite: true);
+        Check(!BrowserTransfer.Recover(root) && File.Exists(legacy), "valid receipt for another directory rejected");
+    }
+
+    static void CheckBackups(string root, PersonalVault vault, BrowserCredential[] rows, byte[] master)
+    {
+        string backup = Path.Combine(root, "snapshot.elbackup"), damaged = Path.Combine(root, "damaged.elbackup");
+        string target = Path.Combine(root, "restored");
+        byte[] password = "SYNTHETIC-恢复密钥-🔑-2026"u8.ToArray();
+        byte[] next = "SYNTHETIC-new-master"u8.ToArray();
+        Reject<IOException>(() => vault.Backup(backup, master, master), "backup rejects master password reuse");
+        Reject<IOException>(() => vault.Backup(backup, password, []), "backup requires current master");
+        Reject<IOException>(() => vault.Backup(backup, password, next), "backup refuses wrong current master");
+        Check(!File.Exists(backup), "unauthorized backup creates nothing");
+        Reject<IOException>(() => vault.Backup(backup, "短口令短口令"u8.ToArray(), master), "backup rejects short unicode key");
+        Reject<IOException>(() => vault.Backup(backup + ":stream.elbackup", password, master), "backup rejects ADS");
+        Reject<IOException>(() => vault.Backup(backup + ".csv", password, master), "backup rejects CSV");
+        vault.Backup(backup, password, master);
+        var image = File.ReadAllBytes(backup);
+        foreach (var text in new[] { rows[0].Url, rows[0].Username, rows[0].Password, rows[0].Note, rows[1].Password })
+            Check(image.AsSpan().IndexOf(Encoding.UTF8.GetBytes(text)) < 0, "no plaintext backup fields");
+        Check(image.AsSpan().IndexOf(password) < 0, "backup key not persisted");
+        Reject<IOException>(() => vault.Backup(backup, password, master), "backup refuses overwrite");
+        vault.Backup(damaged, password, master);
+        Check(!File.ReadAllBytes(damaged).SequenceEqual(image), "independent snapshots");
+        Reject<IOException>(() => PersonalVault.Restore(target, backup, master, next).Dispose(), "wrong recovery key");
+        Reject<IOException>(() => PersonalVault.Restore(target, backup, password, password).Dispose(), "separate new master");
+        foreach (int index in new[] { 0, 8, 42, 52, image.Length - 1 })
+        {
+            var copy = image.ToArray();
+            copy[index] ^= 1;
+            File.WriteAllBytes(damaged, copy);
+            Reject<IOException>(() => PersonalVault.Restore(target, damaged, password, next).Dispose(), "altered backup");
+        }
+        foreach (var copy in new[] { image[..^1], image.Concat(new byte[] { 1 }).ToArray(), new byte[1] })
+        {
+            File.WriteAllBytes(damaged, copy);
+            Reject<IOException>(() => PersonalVault.Restore(target, damaged, password, next).Dispose(), "invalid length");
+        }
+        Check(!Directory.Exists(target), "failed restore creates nothing");
+        using (var restored = PersonalVault.Restore(target, backup, password, next))
+            Check(restored.Rows.SequenceEqual(rows) && ProcessHardening.IsDirectoryHardened(target), "portable restore");
+        string file = Path.Combine(target, "personal.vault");
+        var before = File.ReadAllBytes(file);
+        Reject<IOException>(() => PersonalVault.Restore(target, backup, password, master).Dispose(), "no restore over existing vault");
+        Reject<IOException>(() => PersonalVault.Open(target, master, false).Dispose(), "old master cannot unlock restored vault");
+        using var reopened = PersonalVault.Open(target, next, false);
+        Check(reopened.Rows.SequenceEqual(rows) && File.ReadAllBytes(file).SequenceEqual(before) &&
+            File.ReadAllBytes(backup).SequenceEqual(image), "restored vault survives reopen, original backup intact");
+
+        // Fixed v1 fixture written independently with Node's crypto.pbkdf2Sync/createCipheriv.
+        // This exercises the format without the current writer or the original DPAPI profile.
+        File.WriteAllBytes(damaged, Convert.FromBase64String(
+            "RU5UUllCSzFL7ofDh0CmfPUguDiSXbfX7TcVNz1xwMcXA3HRGoTKx/GX+eskzCN9zYqpN9x1iBxwIMH9+t4buqISsMxvwF/VySeFkUgRMDbfQxP6FKJMCvcsIAhNQxA0xzdKbo/6RlymPFh4uu/dDzj8AsTrqKerIKic8v18VhBjC6BNmJBGUIYnukU8KRIJg/xR6yeDBTmS4N+W/Cvv"));
+        using var imported = PersonalVault.Restore(Path.Combine(root, "interop"), damaged,
+            "SYNTHETIC-interop-key"u8.ToArray(), next);
+        Check(imported.Rows.Single() == new BrowserCredential("Garden", "https://garden.example/",
+            "测试者", "SYNTHETIC-interop", "note🌱", Product.Edge), "independent v1 backup fixture");
     }
 }

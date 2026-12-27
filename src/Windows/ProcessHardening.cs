@@ -2,7 +2,9 @@ using System;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
+using System.Security.Cryptography;
 using System.Security.Principal;
+using System.Text;
 using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
@@ -31,6 +33,7 @@ internal static class ProcessHardening
     const int SystemProcessAccess = 0x001FFFFF; // PROCESS_ALL_ACCESS
 
     [DllImport("kernel32.dll")] static extern uint WerSetFlags(uint dwFlags);
+    [DllImport("kernel32.dll")] static extern uint WerGetFlags(IntPtr process, out uint flags);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetProcessMitigationPolicy(int policy, ref uint flags, IntPtr length);
     [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
     [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint desiredAccess, bool inheritHandle, int processId);
@@ -49,7 +52,11 @@ internal static class ProcessHardening
     {
         if (!OperatingSystem.IsWindows()) return;
 
-        try { HeapDumpsDisabled = WerSetFlags(WerFlagNoHeap) == 0; }
+        try
+        {
+            HeapDumpsDisabled = WerSetFlags(WerFlagNoHeap) == 0 &&
+                WerGetFlags(GetCurrentProcess(), out var flags) == 0 && (flags & WerFlagNoHeap) != 0;
+        }
         catch (Exception) { HeapDumpsDisabled = false; }
 
         try
@@ -138,6 +145,7 @@ internal static class ProcessHardening
         security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
             FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
         info.SetAccessControl(security);
+        if (!IsDirectoryHardened(path)) throw new IOException("ACL_VERIFY_FAILED");
     }
 
     internal static bool IsDirectoryHardened(string path)
@@ -150,12 +158,19 @@ internal static class ProcessHardening
             var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
             var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
             var security = new DirectoryInfo(path).GetAccessControl();
-            if (!security.AreAccessRulesProtected) return false;
+            if (!security.AreAccessRulesProtected || security.GetOwner(typeof(SecurityIdentifier)) is not SecurityIdentifier owner ||
+                (owner != user && owner != system && owner != admins)) return false;
             bool hasUser = false;
             foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
             {
-                if (rule.IdentityReference is not SecurityIdentifier sid) return false;
-                if (sid == user) hasUser = true;
+                if (rule.IdentityReference is not SecurityIdentifier sid || rule.IsInherited ||
+                    rule.AccessControlType != AccessControlType.Allow) return false;
+                if (sid == user)
+                {
+                    if (rule.InheritanceFlags == (InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit) &&
+                        rule.PropagationFlags == PropagationFlags.None &&
+                        rule.FileSystemRights.HasFlag(FileSystemRights.FullControl)) hasUser = true;
+                }
                 else if (sid != system && sid != admins) return false;
             }
             return hasUser;
@@ -165,14 +180,18 @@ internal static class ProcessHardening
 
     // Copy non-secret transfer paths while excluding them from Windows Clipboard History,
     // Cloud Clipboard sync and compliant clipboard monitors.
-    internal static void CopyProtectedText(string text)
+    internal const string TransferFormat = "Entryleaf.Transfer.v1";
+    internal static byte[] TransferTag(string text) => SHA256.HashData(Encoding.UTF8.GetBytes(text));
+
+    internal static DataObject ProtectedText(string text)
     {
         var data = new DataObject();
         data.SetData(DataFormats.UnicodeText, text);
+        data.SetData(TransferFormat, new MemoryStream(TransferTag(text)));
         data.SetData("ExcludeClipboardContentFromMonitorProcessing", new MemoryStream([1, 0, 0, 0]));
         data.SetData("CanIncludeInClipboardHistory", new MemoryStream([0, 0, 0, 0]));
         data.SetData("CanUploadToCloudClipboard", new MemoryStream([0, 0, 0, 0]));
-        Clipboard.SetDataObject(data, copy: true);
+        return data;
     }
 }
 

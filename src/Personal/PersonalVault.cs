@@ -13,7 +13,7 @@ internal sealed class PersonalVaultChangedException() : IOException("PERSONAL_VA
 internal sealed record VaultListing(int Index, string Origin, string Masked, WindowsBrowserSources.Product Source);
 internal sealed record RevealedSecret(string Username, string Password, string Note);
 
-internal sealed class PersonalVault : IDisposable
+internal sealed partial class PersonalVault : IDisposable
 {
     const string FileName = "personal.vault";
     const int MaxPlainBytes = 8 * 1024 * 1024;
@@ -57,7 +57,26 @@ internal sealed class PersonalVault : IDisposable
         this.directory = directory;
         path = Path.Combine(directory, FileName);
         this.salt = salt;
-        entropy = Rfc2898DeriveBytes.Pbkdf2(passphrase, salt, 600_000, HashAlgorithmName.SHA256, 32);
+        entropy = MasterEntropy(passphrase, salt);
+    }
+
+    static byte[] MasterEntropy(byte[] passphrase, byte[] salt) =>
+        Rfc2898DeriveBytes.Pbkdf2(passphrase, salt, 600_000, HashAlgorithmName.SHA256, 32);
+
+    static void CheckNewMaster(byte[] next)
+    {
+        if (next.Length > 1024 || StrictUtf8.GetCharCount(next) is < 12 or > 256) throw Unavailable();
+    }
+
+    void ConfirmMaster(byte[] current)
+    {
+        if (current.Length is < 12 or > 1024) throw Unavailable();
+        byte[] candidate = MasterEntropy(current, salt);
+        try
+        {
+            if (!CryptographicOperations.FixedTimeEquals(candidate, entropy)) throw Unavailable();
+        }
+        finally { CryptographicOperations.ZeroMemory(candidate); }
     }
 
     static IOException Unavailable() => new("PERSONAL_VAULT_UNAVAILABLE");
@@ -122,7 +141,9 @@ internal sealed class PersonalVault : IDisposable
     // A separate, empty file stays at the same path across atomic replacements.
     static FileStream Acquire(string directory, bool create)
     {
-        if (!CheckDirectory(directory, create)) throw Unavailable();
+        // A pre-existing directory can have inherited permissions or have changed since unlock.
+        // Never silently rewrite the ACL of a directory we did not just create.
+        if (!CheckDirectory(directory, create) || !ProcessHardening.IsDirectoryHardened(directory)) throw Unavailable();
         string path = Path.Combine(directory, "personal.lock");
         for (int attempt = 0; ; attempt++)
         {
@@ -138,19 +159,24 @@ internal sealed class PersonalVault : IDisposable
         }
     }
 
-    internal static PersonalVault Open(string directory, byte[] passphrase, bool create)
+    internal static PersonalVault Open(string directory, byte[] passphrase, bool create) =>
+        OpenCore(directory, passphrase, create ? [] : null);
+
+    // Restores use the same exclusive create and verified atomic rename as a new vault.
+    static PersonalVault OpenCore(string directory, byte[] passphrase, BrowserCredential[]? initial)
     {
         PersonalVault? vault = null;
         try
         {
             if (passphrase is not { Length: >= 12 and <= 1024 }) throw Unavailable();
-            using var held = Acquire(directory, create);
+            if (initial != null) CheckNewMaster(passphrase);
+            using var held = Acquire(directory, initial != null);
             string path = Path.Combine(directory, FileName);
-            if (create)
+            if (initial != null)
             {
                 if (Present(path)) throw Unavailable();
                 vault = new(directory, RandomNumberGenerator.GetBytes(SaltBytes), passphrase);
-                vault.Commit([], create: true);
+                vault.Commit(initial, create: true);
             }
             else
             {
@@ -283,6 +309,31 @@ internal sealed class PersonalVault : IDisposable
         }
     }
 
+    // Reuse the normal verified, atomic replacement. No copy of the old key is retained
+    // by the replacement, and the initiating session is closed on success.
+    internal void ChangeMaster(byte[] current, byte[] next)
+    {
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(closed, this);
+            try
+            {
+                CheckNewMaster(next);
+                ConfirmMaster(current);
+                if (CryptographicOperations.FixedTimeEquals(current, next)) throw Unavailable();
+                using var held = Acquire(directory, create: false);
+                if (!Current()) throw new PersonalVaultChangedException();
+                using var replacement = new PersonalVault(directory, RandomNumberGenerator.GetBytes(SaltBytes), next);
+                replacement.revision = revision;
+                replacement.Commit(Rows, create: false, retainSession: false);
+                Dispose();
+            }
+            catch (PersonalVaultChangedException) { throw; }
+            catch (IOException ex) { throw new IOException("PERSONAL_VAULT_UNAVAILABLE", ex.HResult); }
+            catch (Exception) { throw Unavailable(); }
+        }
+    }
+
     public void Dispose()
     {
         lock (gate)
@@ -340,8 +391,11 @@ internal sealed class PersonalVault : IDisposable
         return file.Length <= MaxFileBytes && SHA256.HashData(file).AsSpan().SequenceEqual(revision);
     }
 
+    // Implemented only by the separate storage test project. Calls are erased in the app.
+    static partial void StorageCheckpoint(string phase);
+
     // Complete all fallible validation, including a fresh decrypt, before replacing the old file.
-    void Commit(BrowserCredential[] next, bool create)
+    void Commit(BrowserCredential[] next, bool create, bool retainSession = true)
     {
         byte[] cipher = Seal(next);
         string temp = Path.Combine(directory, $"personal-{Guid.NewGuid():N}.tmp");
@@ -356,9 +410,11 @@ internal sealed class PersonalVault : IDisposable
                 Span<byte> length = stackalloc byte[sizeof(int)];
                 BinaryPrimitives.WriteInt32LittleEndian(length, cipher.Length);
                 file.Write(length);
+                StorageCheckpoint("vault-write");
                 file.Write(cipher);
                 file.Flush(true);
             }
+            StorageCheckpoint("vault-flushed");
             var image = ReadImage(temp);
             if (!image.Salt.AsSpan().SequenceEqual(salt) || !image.Cipher.AsSpan().SequenceEqual(cipher) ||
                 !Unseal(image.Cipher).SequenceEqual(next)) throw Unavailable();
@@ -380,8 +436,12 @@ internal sealed class PersonalVault : IDisposable
                 }
             }
             staged = false;
-            StoreInMemory(next);
-            revision = image.Revision;
+            StorageCheckpoint("vault-replaced");
+            if (retainSession)
+            {
+                StoreInMemory(next);
+                revision = image.Revision;
+            }
         }
         finally { if (staged) File.Delete(temp); }
     }
@@ -390,6 +450,7 @@ internal sealed class PersonalVault : IDisposable
     // Measure first to avoid growing buffers that would leave extra plaintext copies.
     static int ValidateAndMeasure(BrowserCredential[] items)
     {
+        if (items.Length > Csv.MaxRows) throw Unavailable();
         var seen = new HashSet<(string Origin, string Username)>(items.Length);
         int size = sizeof(int);
         foreach (var item in items)
@@ -402,18 +463,35 @@ internal sealed class PersonalVault : IDisposable
         return size;
     }
 
+    static void WritePlain(Span<byte> plain, BrowserCredential[] items)
+    {
+        var writer = new VaultFields.Writer(plain);
+        writer.Number(items.Length);
+        foreach (var item in items)
+        {
+            writer.Write(item);
+            writer.Number((int)item.Source);
+        }
+    }
+
+    static BrowserCredential[] ReadPlain(ReadOnlySpan<byte> plain)
+    {
+        if (plain.Length > MaxPlainBytes) throw Unavailable();
+        var reader = new VaultFields.Reader(plain);
+        int count = reader.Number();
+        if (count is < 0 or > Csv.MaxRows) throw Unavailable();
+        var items = new BrowserCredential[count];
+        for (int i = 0; i < count; i++) items[i] = reader.Read();
+        if (!reader.AtEnd || ValidateAndMeasure(items) != plain.Length) throw Unavailable();
+        return items;
+    }
+
     byte[] Seal(BrowserCredential[] items)
     {
         byte[] plain = new byte[ValidateAndMeasure(items)];
         try
         {
-            var writer = new VaultFields.Writer(plain);
-            writer.Number(items.Length);
-            foreach (var item in items)
-            {
-                writer.Write(item);
-                writer.Number((int)item.Source);
-            }
+            WritePlain(plain, items);
             return ProtectedData.Protect(plain, entropy, DataProtectionScope.CurrentUser);
         }
         finally { CryptographicOperations.ZeroMemory(plain); }
@@ -422,17 +500,7 @@ internal sealed class PersonalVault : IDisposable
     BrowserCredential[] Unseal(byte[] cipher)
     {
         byte[] plain = ProtectedData.Unprotect(cipher, entropy, DataProtectionScope.CurrentUser);
-        try
-        {
-            if (plain.Length > MaxPlainBytes) throw Unavailable();
-            var reader = new VaultFields.Reader(plain);
-            int count = reader.Number();
-            if (count is < 0 or > Csv.MaxRows) throw Unavailable();
-            var items = new BrowserCredential[count];
-            for (int i = 0; i < count; i++) items[i] = reader.Read();
-            if (!reader.AtEnd || ValidateAndMeasure(items) != plain.Length) throw Unavailable();
-            return items;
-        }
+        try { return ReadPlain(plain); }
         finally { CryptographicOperations.ZeroMemory(plain); }
     }
 }

@@ -9,10 +9,9 @@ using Microsoft.Win32;
 namespace Entryleaf;
 
 // Installation metadata is informational. Never execute paths from the registry or an export.
-internal static class WindowsBrowserSources
+internal static partial class WindowsBrowserSources
 {
-    internal enum Product { Chrome, Edge }
-    internal enum Discovery { NotFound, Recorded, Unknown }
+    internal enum Discovery { NotFound, Recorded, VerifiedFile, Unknown }
 
     internal sealed record Status(Product Browser, Discovery State, Version? Version)
     {
@@ -22,7 +21,8 @@ internal static class WindowsBrowserSources
         };
         internal string Label => State switch {
             Discovery.Recorded when Version != null => "系统安装记录  ·  " + Version,
-            Discovery.NotFound => "未找到系统级安装记录",
+            Discovery.VerifiedFile when Version != null => "已验证安装文件  ·  " + Version,
+            Discovery.NotFound => "未确认系统安装，可手动导入",
             _ => "无法确认安装版本"
         };
         internal string Instructions => Browser switch {
@@ -39,7 +39,7 @@ internal static class WindowsBrowserSources
     };
 
     // The user selects the profile, authenticates and approves the export in the browser.
-    internal static ProcessStartInfo? SettingsPage(Product browser)
+    internal static bool WithSettingsPage(Product browser, Action<ProcessStartInfo> visit)
     {
         var (relative, company) = browser switch {
             Product.Chrome => (@"Google\Chrome\Application\chrome.exe", "Google LLC"),
@@ -52,12 +52,29 @@ internal static class WindowsBrowserSources
             if (!Path.IsPathFullyQualified(root)) continue;
             var path = Path.Combine(root, relative);
             if (!File.Exists(path)) continue;
-            LocalPath.Check(path);
-            if (FileVersionInfo.GetVersionInfo(path).CompanyName != company) continue;
-            return new ProcessStartInfo(path) {
+            using var executable = OpenPublisherFile(path, company);
+            if (executable == null) continue;
+            visit(new ProcessStartInfo(path) {
                 UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(path)!, ArgumentList = { SettingsAddress(browser) }
-            };
+            });
+            return true;
         }
+        return false;
+    }
+
+    // Keep the verified executable open without write or delete sharing until Process.Start returns.
+    static FileStream? OpenPublisherFile(string path, string company)
+    {
+        FileStream? candidate = null;
+        try
+        {
+            LocalPath.Check(path);
+            candidate = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (FileVersionInfo.GetVersionInfo(path).CompanyName == company && BrowserPublisher.Verify(candidate, company))
+                return candidate;
+        }
+        catch (Exception) { }
+        candidate?.Dispose();
         return null;
     }
 
@@ -89,7 +106,16 @@ internal static class WindowsBrowserSources
                 if (v == null || (found != null && v != found)) return unknown;
                 found = v;
             }
-            return new Status(product, found == null ? Discovery.NotFound : Discovery.Recorded, found);
+            if (found != null) return new Status(product, Discovery.Recorded, found);
+
+            // MSI installations may register under an opaque product code. Reuse the
+            // launcher's pinned locations and publisher checks, without starting anything.
+            bool verified = WithSettingsPage(product, settings => {
+                var file = FileVersionInfo.GetVersionInfo(settings.FileName);
+                found = Parse(product, file.CompanyName, file.FileVersion);
+            });
+            if (!verified) return new Status(product, Discovery.NotFound, null);
+            return found == null ? unknown : new Status(product, Discovery.VerifiedFile, found);
         }
         catch (Exception) { return unknown; }
     }

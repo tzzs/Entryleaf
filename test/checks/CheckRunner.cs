@@ -16,6 +16,10 @@ public partial class Shell
                 Import.Test();
                 BrowserImportChecks.Run();
                 return 0;
+            case ["--check-personal-vault"]: return PersonalVaultChecks.RunIsolated();
+            case ["--check-release-files"]:
+                using (var helper = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "Entryleaf.Vault.exe")))
+                    return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(helper)) == BuiltVault.SHA256 ? 0 : 1;
             case ["--check-browser-import"]: return CheckBrowserImport();
             case ["--check-desktop-workflow"]: return CheckDesktopWorkflow();
             case ["--check-desktop-window"]: return CheckDesktopWindow();
