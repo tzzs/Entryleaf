@@ -12,6 +12,7 @@ internal sealed partial class PersonalVault
 {
     internal static string? InterruptAt;
     internal static string? PowerMarker;
+    internal static Action? BeforeDirectory;
     internal const int Interrupted = 73;
 
     internal static void Interrupt()
@@ -36,6 +37,7 @@ internal sealed partial class PersonalVault
 
     static partial void StorageCheckpoint(string phase)
     {
+        if (phase == "vault-before-directory") BeforeDirectory?.Invoke();
         if (InterruptAt == phase) Interrupt();
         if (InterruptAt == "full-" + phase)
             throw new IOException("SIMULATED_DISK_FULL", unchecked((int)0x80070070));
@@ -153,17 +155,10 @@ internal static partial class StorageChecks
         {
             Seed(root);
             bool recovering = phase.StartsWith("restore-", StringComparison.Ordinal);
-            if (recovering) CreateBackup(root);
-            var source = recovering ? File.ReadAllBytes(VaultFile(Primary(root))) : null;
-            var backup = recovering ? File.ReadAllBytes(Snapshot(root)) : null;
+            if (recovering) PrepareRestoreInterruption(root);
             using var child = StartWorker("interrupt", phase, id);
             Require(FinishWorker(child) == PersonalVault.Interrupted, "checkpoint not reached");
-            if (recovering)
-            {
-                CheckRestoreInterrupted(root, phase);
-                Require(source!.SequenceEqual(File.ReadAllBytes(VaultFile(Primary(root)))) &&
-                    backup!.SequenceEqual(File.ReadAllBytes(Snapshot(root))), "interruption changed source or backup");
-            }
+            if (recovering) CheckRestoreInterrupted(root, phase);
             else CheckInterrupted(root, phase);
             Console.WriteLine($"PASS | process interrupted at {phase}");
         }
@@ -207,7 +202,7 @@ internal static partial class StorageChecks
             Directory.CreateDirectory(root);
             LocalPath.Check(root);
             Seed(root);
-            if (phase.StartsWith("restore-", StringComparison.Ordinal)) CreateBackup(root);
+            if (phase.StartsWith("restore-", StringComparison.Ordinal)) PrepareRestoreInterruption(root);
             PersonalVault.PowerMarker = Path.Combine(root, "ready");
             return Child(phase, id);
         }

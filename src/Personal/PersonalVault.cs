@@ -125,6 +125,7 @@ internal sealed partial class PersonalVault : IDisposable
             if (!create) return false;
             if (current == directory)
             {
+                StorageCheckpoint("vault-before-directory");
                 ProcessHardening.CreateHardenedDirectory(current);
                 StorageCheckpoint("vault-directory");
             }
@@ -356,7 +357,11 @@ internal sealed partial class PersonalVault : IDisposable
         try
         {
             using var aes = new AesGcm(memoryKey, TagBytes);
-            for (int i = 0; i < items.Length; i++) next[i] = SealRecord(aes, items[i], i);
+            for (int i = 0; i < items.Length; i++)
+            {
+                next[i] = SealRecord(aes, items[i], i);
+                StorageCheckpoint("vault-memory");
+            }
             return next;
         }
         catch
@@ -432,11 +437,7 @@ internal sealed partial class PersonalVault : IDisposable
                 !Unseal(image.Cipher).SequenceEqual(next)) throw Unavailable();
             // Build the replacement session before committing the file. A failure here
             // must leave both the old session and the destination unchanged.
-            if (retainSession)
-            {
-                StorageCheckpoint("vault-memory");
-                prepared = PrepareSession(next);
-            }
+            if (retainSession) prepared = PrepareSession(next);
             // Rename within this directory, as for the demo vault. ReplaceFileW can fail
             // while removing the old file (1175). Never delete the active vault ourselves.
             for (int attempt = 0; ; attempt++)

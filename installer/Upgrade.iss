@@ -1,7 +1,7 @@
 // An interrupted upgrade must not leave the old launcher starting a mixture of
 // assemblies. The vault and preferences are never part of this file list.
 var
-  PreviousLauncher: THandle;
+  PreviousLauncher, InstalledLauncher: THandle;
   AssemblyInstalled, PayloadVerified, Completed: Boolean;
   PackageDigests: TStringList;
 
@@ -41,6 +41,66 @@ begin
   if PreviousLauncher <> 0 then begin
     CloseExisting(PreviousLauncher);
     PreviousLauncher := 0;
+  end;
+end;
+
+// This callback runs only after Setup's external-file hash check. Retain the
+// exact handle through the last read, with deletion pending until it passes.
+// Do not re-open a pathname to delete it after a failed verification.
+procedure HoldLauncher;
+var
+  H: THandle;
+  Info: TFileDetails;
+  Name: String;
+begin
+  Name := ExpandConstant(CurrentFilename);
+  if (not PayloadVerified) or (InstalledLauncher <> 0) or
+     (CompareText(Name, ExpandConstant('{app}\Entryleaf.exe')) <> 0) then Exit;
+  H := OpenExisting(Name, $80010000, 0, 0, 3, $00200000, 0);
+  if H = THandle(-1) then begin
+    Log('Cannot obtain exclusive access to the installed launcher');
+    Exit;
+  end;
+  if not SafeFile(H, Info) or (Info.SizeHigh <> 0) or (Info.SizeLow <> {#FileSize(LauncherPath)}) then begin
+    CloseExisting(H);
+    Log('Unexpected installed launcher type or length');
+    Exit;
+  end;
+  if not DeleteOnClose(H, 1) then begin
+    CloseExisting(H);
+    Log('Cannot safely hold the installed launcher');
+    Exit;
+  end;
+  InstalledLauncher := H;
+end;
+
+procedure CloseInstalledLauncher;
+begin
+  if InstalledLauncher <> 0 then begin
+    CloseExisting(InstalledLauncher);
+    InstalledLauncher := 0;
+  end;
+end;
+
+procedure CompleteLauncher;
+var
+  Bytes: AnsiString;
+  Digest: String;
+begin
+  if InstalledLauncher = 0 then Exit;
+  try
+    ReadHeldFile(InstalledLauncher, {#FileSize(LauncherPath)}, Bytes);
+    Digest := GetSHA256OfString(Bytes);
+    if CompareText(Digest, '{#InstalledLauncherHash}') <> 0 then begin
+      Log('Final launcher digest mismatch. Withdrawing the installed launcher.');
+      Exit;
+    end;
+    PackageDigests.Add(Digest);
+    if not DeleteOnClose(InstalledLauncher, 0) then Exit;
+    Completed := True;
+    Log('Entryleaf installation verified');
+  finally
+    CloseInstalledLauncher;
   end;
 end;
 
@@ -113,9 +173,7 @@ begin
   if CurStep = ssPostInstall then begin
     if PayloadVerified then begin
       try
-        VerifyFile('Entryleaf.exe', '{#GetSHA256OfFile(AddBackslash(SourceDir) + "Entryleaf.exe")}');
-        Completed := True;
-        Log('Entryleaf installation verified');
+        CompleteLauncher;
       except
         Log('Launcher verification failed');
       end;
@@ -140,6 +198,7 @@ begin
     if LegacySymbols <> 0 then DeleteOnClose(LegacySymbols, 0);
   end;
   ReleaseLauncher;
+  CloseInstalledLauncher;
   if LegacySymbols <> 0 then begin
     CloseExisting(LegacySymbols);
     LegacySymbols := 0;

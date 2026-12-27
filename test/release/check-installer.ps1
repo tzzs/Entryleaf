@@ -23,7 +23,8 @@ $target = Join-Path $root 'installed'
 $old = '0.0.0-test.1'
 $new = if ($PackageVersion) { $PackageVersion } else { '0.0.0-test.2' }
 $bad = '0.0.0-bad-launcher'
-if ($new -in $old,$bad) { throw 'Choose a different installer test version' }
+$badFinal = '0.0.0-bad-final'
+if ($new -in $old,$bad,$badFinal) { throw 'Choose a different installer test version' }
 if ($Hosted) {
     $probe = (Resolve-Path -LiteralPath "$PSScriptRoot\bin\Release\net10.0-windows\Entryleaf.StorageChecks.dll").Path
     $userData = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Entryleaf'
@@ -45,12 +46,13 @@ if ($LASTEXITCODE) { throw 'Cannot build comparison application' }
 if ((Get-FileHash "$previous\Entryleaf.dll").Hash -eq (Get-FileHash "$app\Entryleaf.dll").Hash) {
     throw 'Upgrade requires two different builds'
 }
-foreach ($version in $old,$new,$bad) {
+foreach ($version in $old,$new,$bad,$badFinal) {
     if ($PackageVersion -and $version -eq $new) { continue }
     $source = if ($version -eq $old) { $previous } else { $app }
     $options = @('/Q', "/DAppVersion=$version", "/DSourceDir=$source", "/DOutputDir=$root")
-    if (!$Hosted -or $version -eq $bad) { $options += '/DIsolatedInstallCheck=1' }
+    if (!$Hosted -or $version -in $bad,$badFinal) { $options += '/DIsolatedInstallCheck=1' }
     if ($version -eq $bad) { $options += '/DTestBadLauncher=1' }
+    if ($version -eq $badFinal) { $options += '/DTestFinalLauncher=1' }
     & $compilerPath @options .\installer\Entryleaf.iss
     if ($LASTEXITCODE) { throw 'Installer compilation failed' }
 }
@@ -59,7 +61,7 @@ function Invoke-InstallerCheck([string]$Version, [string]$Step, [string]$Blocked
     $setup = Join-Path $root "Entryleaf-$Version-win-x64-setup.exe"
     $options = @('/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS',
         '/NOCLOSEAPPLICATIONS', '/NORESTARTAPPLICATIONS', "/DIR=""$target""", "/LOG=""$root\$Step.log""")
-    if ($Hosted -and $Version -ne $bad) { $options += '/CURRENTUSER' }
+    if ($Hosted -and $Version -notin $bad,$badFinal) { $options += '/CURRENTUSER' }
     $process = Start-Process -FilePath $setup -ArgumentList $options -WindowStyle Hidden -Wait -PassThru
     if ($Version -eq $bad) {
         $log = Get-Content -LiteralPath "$root\$Step.log" -Raw
@@ -70,6 +72,14 @@ function Invoke-InstallerCheck([string]$Version, [string]$Step, [string]$Blocked
             throw 'Expected the staged launcher digest check to fail before publication'
         }
         Write-Host 'PASS | staged launcher mismatch, no executable published'
+    } elseif ($Version -eq $badFinal) {
+        $log = Get-Content -LiteralPath "$root\$Step.log" -Raw
+        if ($process.ExitCode -ne 21 -or (Test-Path -LiteralPath "$target\Entryleaf.exe") -or
+            $log -notmatch 'Final launcher digest mismatch\. Withdrawing the installed launcher\.' -or
+            $log -match 'Entryleaf installation verified') {
+            throw 'Final verification failed to withdraw the installed launcher'
+        }
+        Write-Host 'PASS | final launcher mismatch, exit 21 and installed launcher withdrawn'
     } elseif ($BlockedFile) {
         $expected = "Upgrade stopped before replacing files: $BlockedFile"
         if (!$process.ExitCode -or !(Select-String -LiteralPath "$root\$Step.log" -SimpleMatch $expected -Quiet)) {
@@ -260,6 +270,10 @@ Invoke-InstallerCheck $bad 'mismatched-launcher'
 Assert-InstallerFixture 'launcher rejected'
 Invoke-InstallerCheck $old 'repair'
 Assert-InstalledPayload $previous 'repair'
+Invoke-InstallerCheck $badFinal 'final-launcher'
+Assert-InstallerFixture 'final launcher mismatch'
+Invoke-InstallerCheck $old 'repair-final'
+Assert-InstalledPayload $previous 'repair after final mismatch'
 # A changed PDB can retain the same CodeView ID. Never remove it just because its name matches.
 $altered = [IO.File]::ReadAllBytes((Join-Path $previous 'Entryleaf.pdb'))
 $altered[-1] = $altered[-1] -bxor 1

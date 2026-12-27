@@ -17,6 +17,14 @@
 #else
   #define LauncherHash GetSHA256OfFile(LauncherPath)
 #endif
+#ifdef TestFinalLauncher
+  #ifndef IsolatedInstallCheck
+    #error Final verification tests require an isolated installer
+  #endif
+  #define InstalledLauncherHash "0000000000000000000000000000000000000000000000000000000000000000"
+#else
+  #define InstalledLauncherHash LauncherHash
+#endif
 
 [Setup]
 #ifdef IsolatedInstallCheck
@@ -76,7 +84,7 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,\Entryleaf.dll,\Ent
 ; Hash on an external entry verifies the copy in Setup's temporary destination file
 ; before renaming it to Entryleaf.exe. On embedded entries it only runs at compile time.
 Source: "{#LauncherPath}"; DestDir: "{tmp}"; DestName: "Entryleaf.stage"; Flags: ignoreversion deleteafterinstall
-Source: "{tmp}\Entryleaf.stage"; DestDir: "{app}"; DestName: "Entryleaf.exe"; ExternalSize: {#FileSize(LauncherPath)}; Hash: "{#LauncherHash}"; Flags: external ignoreversion; Check: PublishLauncher
+Source: "{tmp}\Entryleaf.stage"; DestDir: "{app}"; DestName: "Entryleaf.exe"; ExternalSize: {#FileSize(LauncherPath)}; Hash: "{#LauncherHash}"; Flags: external ignoreversion; Check: PublishLauncher; AfterInstall: HoldLauncher
 
 #ifndef IsolatedInstallCheck
 [Icons]

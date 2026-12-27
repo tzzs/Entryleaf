@@ -23,7 +23,7 @@ pwsh -NoProfile -File .\.github\release\reproduce.ps1 -Commit $commit
 
 - 本机运行[存储检查](../../test/release/check-storage.ps1)需使用普通 Windows 账户。它在临时目录中用不同进程创建合成库、备份、恢复、重开、改密和复核，比较源文件及全部字段，检查并发恢复、权限变化、只读、模拟空间不足和 14 个进程中断点。Node.js 独立核对备份中的全部合成字段。测试项目单独编译，发布包检查拒绝测试组件和故障注入入口。断电记录自测只检查判定逻辑。
 - [CI](../workflows/ci.yml) 的两台托管 Windows 虚拟机通过临时构件交换固定的两个合成密文文件，仅保留一天。第二台校验文件摘要，验证本机 DPAPI 正常、源库无法打开、加密快照可恢复，并独立重建和比较发布文件。它还在新建的 96 MiB 虚拟磁盘上检查 Windows 实际空间不足错误。不得在开发机上启用托管环境变量。
-- [安装检查](../../test/release/check-installer.ps1)要求支持 [Hash 参数](https://jrsoftware.org/ishelp/topic_filessection.htm)的 Inno Setup 6.5 以上版本。脚本用同一源码的不同版本号模拟升级和回退。每次成功后逐文件核对并运行安装的 `Entryleaf.exe`。分别占用启动程序、主 DLL、存储组件和语言资源，验证升级前拒绝且旧文件不变。额外构建一个启动程序摘要故意不匹配的隔离安装包，核对入口不可用并验证修复。仅在一次性的 GitHub 托管 Windows 环境启用正式安装登记、升级中断和卸载，在各步骤比较同一份合成个人库和备份的摘要，重新打开并恢复记录。真实旧版仍须另行验证。本机可在受信任的临时构建目录中运行以下命令，测试包禁用安装登记、快捷方式及自动启动。脚本输出临时测试目录路径。
+- [安装检查](../../test/release/check-installer.ps1)要求支持 [Hash 参数](https://jrsoftware.org/ishelp/topic_filessection.htm)的 Inno Setup 6.5 以上版本。脚本用同一源码的不同版本号模拟升级和回退。每次成功后逐文件核对并运行安装的 `Entryleaf.exe`。分别占用启动程序、主 DLL、存储组件和语言资源，验证升级前拒绝且旧文件不变。额外构建两个隔离安装包，分别在复制前后使用不匹配的启动程序摘要。核对前者拒绝发布、后者返回 21 并撤回入口，然后分别验证修复。仅在一次性的 GitHub 托管 Windows 环境启用正式安装登记、升级中断和卸载，在各步骤比较同一份合成个人库和备份的摘要，重新打开并恢复记录。真实旧版仍须另行验证。本机可在受信任的临时构建目录中运行以下命令，测试包禁用安装登记、快捷方式及自动启动。脚本输出临时测试目录路径。
 
 ```powershell
 pwsh -NoProfile -File .\test\release\check-installer.ps1 -Compiler (Get-Command ISCC.exe).Source

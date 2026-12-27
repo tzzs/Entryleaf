@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 
 namespace Entryleaf;
 
@@ -53,6 +54,18 @@ internal static partial class StorageChecks
         LocalPath.Check(root);
         Require(ProcessHardening.IsDirectoryHardened(root), "unprotected test root");
         string target = step == "race" ? Path.Combine(root, "simultaneous") : Restored(root);
+        if (step == "race")
+        {
+            PersonalVault.BeforeDirectory = () =>
+            {
+                // Both processes must have observed the final directory as absent.
+                string name = Path.Combine(root, $"ready-{Environment.ProcessId}.sync");
+                using (File.Open(name, FileMode.CreateNew)) { }
+                Require(System.Threading.SpinWait.SpinUntil(
+                    () => Directory.EnumerateFiles(root, "ready-*.sync").Count() == 2, 20000),
+                    "both restores must reach the directory creation barrier");
+            };
+        }
         switch (step)
         {
             case "create":
@@ -98,14 +111,28 @@ internal static partial class StorageChecks
         using var first = StartWorker("recovery", "race", id);
         using var second = StartWorker("recovery", "race", id);
         var codes = new[] { FinishWorker(first), FinishWorker(second) };
-        Require(codes.Order().SequenceEqual([0, AlreadyRestored]), "expected exactly one successful restore");
+        Require(Directory.EnumerateFiles(root, "ready-*.sync").Count() == 2 &&
+            codes.Order().SequenceEqual([0, AlreadyRestored]), "expected exactly one successful restore");
         using var winner = PersonalVault.Open(Path.Combine(root, "simultaneous"), Next, false);
         Require(winner.Rows.SequenceEqual(Rows), "concurrent restore lost records");
-        Console.WriteLine("PASS | existing directory ACL unchanged and exactly one concurrent restore committed");
+        Console.WriteLine("PASS | existing ACL unchanged, both workers reached creation, exactly one restore committed");
+    }
+
+    static byte[] RestoreInputHashes(string root) =>
+        [.. SHA256.HashData(File.ReadAllBytes(VaultFile(Primary(root)))), .. SHA256.HashData(File.ReadAllBytes(Snapshot(root)))];
+
+    static void PrepareRestoreInterruption(string root)
+    {
+        CreateBackup(root);
+        using var evidence = new FileStream(Path.Combine(root, "inputs.sha256"), FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        evidence.Write(RestoreInputHashes(root));
+        evidence.Flush(true);
     }
 
     static void CheckRestoreInterrupted(string root, string phase)
     {
+        var expected = File.ReadAllBytes(Path.Combine(root, "inputs.sha256"));
+        Require(expected.SequenceEqual(RestoreInputHashes(root)), "interruption changed source or backup");
         var target = Restored(root);
         bool committed = phase == "restore-replaced";
         Require(ProcessHardening.IsDirectoryHardened(target), "interrupted restore left an unusable directory");
@@ -119,6 +146,7 @@ internal static partial class StorageChecks
         Require(check.Rows.SequenceEqual(Rows), "recovery interrupted with partial records");
         using var source = PersonalVault.Open(Primary(root), Master, false);
         Require(source.Rows.SequenceEqual(Rows), "source records changed");
+        Require(expected.SequenceEqual(RestoreInputHashes(root)), "retry changed source or backup");
         NoMarkers(root);
     }
 
@@ -133,7 +161,7 @@ internal static partial class StorageChecks
             PersonalVault.InterruptAt = "full-vault-memory";
             MustReject(() => PersonalVault.Restore(target, Snapshot(root), Recovery, Next).Dispose());
             Require(!PersonalVault.Exists(target), "session failure reported after restore was committed");
-            MustReject(() => vault.Save([Rows[0]]));
+            MustReject(() => vault.Save([Rows[1], Rows[0]]));
             Require(vault.Rows.SequenceEqual(Rows) && before.SequenceEqual(File.ReadAllBytes(VaultFile(source))),
                 "failed preparation changed source or active session");
         }

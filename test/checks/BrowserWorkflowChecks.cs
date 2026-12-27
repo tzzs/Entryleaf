@@ -475,7 +475,7 @@ public partial class Shell
                 Require(Environment.TickCount64 - revealedAt >= 14_000 && Find<Button>("RevealPersonal1")?.Content as string == "显示 15 秒" &&
                     !Shows("synthetic-iris"), "15-second display automatically hides username and password");
                 await Click("RevealPersonal1");
-                w.personal!.Conceal();
+                w.OnDeactivated(EventArgs.Empty);
                 Require(!Shows("SYNTHETIC-atlas"), "hide removes revealed text");
                 await Click("TransferEdge");
                 await Click("ReceiveExport");
@@ -518,8 +518,18 @@ public partial class Shell
                 Require(Shows("anne1") && !Shows("alice1") && !Shows("SYNTHETIC-") && !Shows("五列备注") &&
                     peer.IsPassword() && !peer.GetName().Contains("anne1") && peer.GetPattern(PatternInterface.Text) == null,
                     "second collision reveal conceals first and redacts UI automation");
-                w.personal.Conceal();
-                Require(!Shows("alice1") && !Shows("anne1"), "collision reveal cleared on concealment");
+                permitted = false;
+                w.OnDeactivated(EventArgs.Empty);
+                Require(!Shows("alice1") && !Shows("anne1"), "collision reveal cleared by the deactivation handler");
+                permitted = true;
+                long checkedAt = Environment.TickCount64;
+                await Click("CheckConflict1");
+                Require(Shows("alice1"), "collision reveal can resume after activation");
+                await Until("timed collision concealment", () => !Shows("alice1"), 22000);
+                Require(Environment.TickCount64 - checkedAt >= 14_000 &&
+                    Find<Button>("CheckConflict1")?.Content as string == "核对用户名" &&
+                    !Shows("anne1") && !Shows("SYNTHETIC-") && !Shows("五列备注"),
+                    "15-second conflict timer hides the username and resets the button");
                 ((IToggleProvider)new CheckBoxAutomationPeer(firstChoice).GetPattern(PatternInterface.Toggle)!).Toggle();
                 await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.ContextIdle);
                 await Click("CommitPersonal");
