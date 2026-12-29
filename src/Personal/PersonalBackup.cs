@@ -58,7 +58,7 @@ internal sealed partial class PersonalVault
         finally { CryptographicOperations.ZeroMemory(plain); }
     }
 
-    static BrowserCredential[] ReadBackup(string file, byte[] password)
+    static BrowserCredential[] ReadBackup(string file, byte[] password, CredentialBuffers buffers)
     {
         LocalPath.Check(file);
         using var input = File.OpenRead(file);
@@ -74,7 +74,7 @@ internal sealed partial class PersonalVault
         {
             aes.Decrypt(header[^NonceBytes..], image.AsSpan(HeaderSize, plain.Length),
                 image.AsSpan(^TagBytes), plain, header);
-            return ReadPlain(plain);
+            return ReadPlain(plain, buffers);
         }
         finally { CryptographicOperations.ZeroMemory(plain); }
     }
@@ -94,7 +94,8 @@ internal sealed partial class PersonalVault
 
                 using var held = Acquire(directory, create: false);
                 if (!Current()) throw new PersonalVaultChangedException();
-                var rows = Rows;
+                using var buffers = new CredentialBuffers();
+                var rows = ReadRows(sealedRows, buffers);
                 var image = EncryptBackup(rows, password);
                 string temp = Path.Combine(Path.GetDirectoryName(file)!, $"{Guid.NewGuid():N}.elbackup.tmp");
                 bool staged = false;
@@ -108,7 +109,7 @@ internal sealed partial class PersonalVault
                         output.Flush(true);
                     }
                     StorageCheckpoint("backup-flushed");
-                    if (!ReadBackup(temp, password).SequenceEqual(rows)) throw Unavailable();
+                    if (!ReadBackup(temp, password, buffers).SequenceEqual(rows)) throw Unavailable();
                     if (!Current()) throw new PersonalVaultChangedException();
                     File.Move(temp, file, overwrite: false);
                     staged = false;
@@ -132,7 +133,8 @@ internal sealed partial class PersonalVault
             if (CryptographicOperations.FixedTimeEquals(password, newMaster) || Exists(directory))
                 throw Unavailable();
             // Authenticate and validate all rows before creating anything on the target.
-            var rows = ReadBackup(file, password);
+            using var buffers = new CredentialBuffers();
+            var rows = ReadBackup(file, password, buffers);
             return OpenCore(directory, newMaster, rows);
         }
         catch (IOException e) when ((e.HResult & 0xffff) is 39 or 112)

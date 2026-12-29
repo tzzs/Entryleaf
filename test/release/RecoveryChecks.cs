@@ -16,7 +16,7 @@ internal static partial class StorageChecks
     static void CreateBackup(string root)
     {
         using var source = PersonalVault.Open(Primary(root), Master, false);
-        Require(source.Rows.SequenceEqual(Rows), "source changed");
+        Require(source.MatchesRows(Rows), "source changed");
         source.Backup(Snapshot(root), Recovery, Master);
     }
 
@@ -42,7 +42,7 @@ internal static partial class StorageChecks
         LocalPath.Check(backup);
         using var opened = PersonalVault.Open(path, Master, false);
         using var restored = PersonalVault.Restore(Restored(scratch), backup, Recovery, Next);
-        Require(opened.Rows.SequenceEqual(Rows) && restored.Rows.SequenceEqual(Rows), "installer changed a record");
+        Require(opened.MatchesRows(Rows) && restored.MatchesRows(Rows), "installer changed a record");
         NoMarkers(scratch);
     }
 
@@ -77,7 +77,7 @@ internal static partial class StorageChecks
                 try
                 {
                     using var restored = PersonalVault.Restore(target, Snapshot(root), Recovery, Next);
-                    Require(restored.Rows.SequenceEqual(Rows), "restore fields");
+                    Require(restored.MatchesRows(Rows), "restore fields");
                 }
                 catch (IOException) when (PersonalVault.Exists(target)) { return AlreadyRestored; }
                 break;
@@ -90,7 +90,7 @@ internal static partial class StorageChecks
                 if (step == "verify") MustReject(() => PersonalVault.Open(target, Next, false).Dispose());
                 using (var active = PersonalVault.Open(target, step == "verify" ? Rotated : Next, false))
                 {
-                    Require(active.Rows.SequenceEqual(Rows), "reopened fields");
+                    Require(active.MatchesRows(Rows), "reopened fields");
                     if (step == "rotate") active.ChangeMaster(Next, Rotated);
                 }
                 break;
@@ -114,7 +114,7 @@ internal static partial class StorageChecks
         Require(Directory.EnumerateFiles(root, "ready-*.sync").Count() == 2 &&
             codes.Order().SequenceEqual([0, AlreadyRestored]), "expected exactly one successful restore");
         using var winner = PersonalVault.Open(Path.Combine(root, "simultaneous"), Next, false);
-        Require(winner.Rows.SequenceEqual(Rows), "concurrent restore lost records");
+        Require(winner.MatchesRows(Rows), "concurrent restore lost records");
         Console.WriteLine("PASS | existing ACL unchanged, both workers reached creation, exactly one restore committed");
     }
 
@@ -140,12 +140,12 @@ internal static partial class StorageChecks
         if (!committed)
         {
             using var retry = PersonalVault.Restore(target, Snapshot(root), Recovery, Next);
-            Require(retry.Rows.SequenceEqual(Rows), "restore retry failed");
+            Require(retry.MatchesRows(Rows), "restore retry failed");
         }
         using var check = PersonalVault.Open(target, Next, false);
-        Require(check.Rows.SequenceEqual(Rows), "recovery interrupted with partial records");
+        Require(check.MatchesRows(Rows), "recovery interrupted with partial records");
         using var source = PersonalVault.Open(Primary(root), Master, false);
-        Require(source.Rows.SequenceEqual(Rows), "source records changed");
+        Require(source.MatchesRows(Rows), "source records changed");
         Require(expected.SequenceEqual(RestoreInputHashes(root)), "retry changed source or backup");
         NoMarkers(root);
     }
@@ -162,12 +162,12 @@ internal static partial class StorageChecks
             MustReject(() => PersonalVault.Restore(target, Snapshot(root), Recovery, Next).Dispose());
             Require(!PersonalVault.Exists(target), "session failure reported after restore was committed");
             MustReject(() => vault.Save([Rows[1], Rows[0]]));
-            Require(vault.Rows.SequenceEqual(Rows) && before.SequenceEqual(File.ReadAllBytes(VaultFile(source))),
+            Require(vault.MatchesRows(Rows) && before.SequenceEqual(File.ReadAllBytes(VaultFile(source))),
                 "failed preparation changed source or active session");
         }
         finally { PersonalVault.InterruptAt = null; }
         using var retry = PersonalVault.Restore(target, Snapshot(root), Recovery, Next);
-        Require(retry.Rows.SequenceEqual(Rows), "retry after preparation failure");
+        Require(retry.MatchesRows(Rows), "retry after preparation failure");
         Console.WriteLine("PASS | session preparation failure leaves restore retryable and old version intact");
     }
 

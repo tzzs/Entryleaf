@@ -6,8 +6,6 @@ using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Windows;
-using System.Windows.Automation.Peers;
-using System.Windows.Controls;
 
 namespace Entryleaf;
 
@@ -207,20 +205,5 @@ internal static class ProcessHardening
         data.SetData("CanIncludeInClipboardHistory", new MemoryStream([0, 0, 0, 0]));
         data.SetData("CanUploadToCloudClipboard", new MemoryStream([0, 0, 0, 0]));
         return data;
-    }
-}
-
-// Renders sensitive text visually while hiding plaintext from Windows UI Automation clients.
-internal sealed class ProtectedTextBlock : TextBlock
-{
-    protected override AutomationPeer OnCreateAutomationPeer() => new RedactedAutomationPeer(this);
-
-    sealed class RedactedAutomationPeer(ProtectedTextBlock owner) : FrameworkElementAutomationPeer(owner)
-    {
-        protected override string GetNameCore() => "受保护的凭据内容";
-        protected override string GetHelpTextCore() => "";
-        protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Custom;
-        protected override bool IsPasswordCore() => true;
-        public override object? GetPattern(PatternInterface patternInterface) => null;
     }
 }

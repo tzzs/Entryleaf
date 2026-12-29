@@ -18,7 +18,7 @@ internal static partial class StorageChecks
         LocalPath.Check(output);
         Seed(root);
         using var vault = PersonalVault.Open(Primary(root), Master, false);
-        Require(vault.Rows.SequenceEqual(Rows), "source readback failed");
+        Require(vault.MatchesRows(Rows), "source readback failed");
         vault.Backup(Snapshot(output), Recovery, Master);
         File.Copy(Path.Combine(Primary(root), "personal.vault"), TransferFile(output));
         NoMarkers(output);
@@ -48,14 +48,14 @@ internal static partial class StorageChecks
             // A general DPAPI failure on the destination must not count as isolation.
             Seed(root);
             using var control = PersonalVault.Open(Primary(root), Master, false);
-            Require(control.Rows.SequenceEqual(Rows), "destination DPAPI control");
+            Require(control.MatchesRows(Rows), "destination DPAPI control");
             MustReject(() => PersonalVault.Open(copy, Master, false).Dispose());
             Console.WriteLine("PASS | source DPAPI file rejected on independent runner");
         }
         else
         {
             using var origin = PersonalVault.Open(copy, Master, false);
-            Require(origin.Rows.SequenceEqual(Rows), "local DPAPI round trip");
+            Require(origin.MatchesRows(Rows), "local DPAPI round trip");
             Console.WriteLine("PASS | local DPAPI positive control");
         }
         MustReject(() => PersonalVault.Restore(copy, Snapshot(input), Recovery, Next).Dispose());
@@ -72,10 +72,10 @@ internal static partial class StorageChecks
             "damaged backup changed local state");
         Console.WriteLine("PASS | wrong key, damaged backup and existing destination rejected");
         using (var restored = PersonalVault.Restore(fresh, Snapshot(input), Recovery, Next))
-            Require(restored.Rows.SequenceEqual(Rows) && ProcessHardening.IsDirectoryHardened(fresh), "restored fields");
+            Require(restored.MatchesRows(Rows) && ProcessHardening.IsDirectoryHardened(fresh), "restored fields");
         MustReject(() => PersonalVault.Open(fresh, Master, false).Dispose());
         using var check = PersonalVault.Open(fresh, Next, false);
-        Require(check.Rows.SequenceEqual(Rows), "second open");
+        Require(check.MatchesRows(Rows), "second open");
         NoMarkers(root);
         Console.WriteLine("PASS | encrypted recovery, new master, all fields and ACLs");
     }

@@ -191,7 +191,8 @@ internal sealed partial class PersonalVault : IDisposable
             {
                 var image = ReadImage(path);
                 vault = new(directory, image.Salt, passphrase);
-                vault.sealedRows = vault.PrepareSession(vault.Unseal(image.Cipher));
+                using var buffers = new CredentialBuffers();
+                vault.sealedRows = vault.PrepareSession(vault.Unseal(image.Cipher, buffers));
                 vault.revision = image.Revision;
             }
             return vault;
@@ -262,7 +263,7 @@ internal sealed partial class PersonalVault : IDisposable
         }
     }
 
-    internal string Reveal(int index)
+    internal LockedText Reveal(int index)
     {
         lock (gate)
         {
@@ -276,20 +277,7 @@ internal sealed partial class PersonalVault : IDisposable
         }
     }
 
-    // Reconstructs full rows on demand for merge/verification without caching plaintext in the vault.
-    internal BrowserCredential[] Rows
-    {
-        get
-        {
-            lock (gate)
-            {
-                ObjectDisposedException.ThrowIf(closed, this);
-                return ReadRows(sealedRows);
-            }
-        }
-    }
-
-    BrowserCredential[] ReadRows(SealedRecord[] records)
+    BrowserCredential[] ReadRows(SealedRecord[] records, CredentialBuffers buffers)
     {
         if (records.Length == 0) return [];
         var result = new BrowserCredential[records.Length];
@@ -300,7 +288,7 @@ internal sealed partial class PersonalVault : IDisposable
             for (int i = 0; i < records.Length; i++)
             {
                 var row = records[i];
-                result[i] = row.Decrypt(aes, plain).Read(row.Listing.Source);
+                result[i] = row.Decrypt(aes, plain).Read(buffers, row.Listing.Source);
             }
             return result;
         }
@@ -341,7 +329,8 @@ internal sealed partial class PersonalVault : IDisposable
                 if (!Current()) throw new PersonalVaultChangedException();
                 using var replacement = new PersonalVault(directory, RandomNumberGenerator.GetBytes(SaltBytes), next);
                 replacement.revision = revision;
-                replacement.Commit(Rows, create: false, retainSession: false);
+                using var buffers = new CredentialBuffers();
+                replacement.Commit(ReadRows(sealedRows, buffers), create: false, retainSession: false);
                 Dispose();
             }
             catch (PersonalVaultChangedException) { throw; }
@@ -443,8 +432,9 @@ internal sealed partial class PersonalVault : IDisposable
             }
             StorageCheckpoint("vault-flushed");
             var image = ReadImage(temp);
-            if (!image.Salt.AsSpan().SequenceEqual(salt) || !image.Cipher.AsSpan().SequenceEqual(cipher) ||
-                !Unseal(image.Cipher).SequenceEqual(next)) throw Unavailable();
+            using (var buffers = new CredentialBuffers())
+                if (!image.Salt.AsSpan().SequenceEqual(salt) || !image.Cipher.AsSpan().SequenceEqual(cipher) ||
+                    !Unseal(image.Cipher, buffers).SequenceEqual(next)) throw Unavailable();
             // Build the replacement session before committing the file. A failure here
             // must leave both the old session and the destination unchanged.
             if (retainSession) prepared = PrepareSession(next);
@@ -488,7 +478,7 @@ internal sealed partial class PersonalVault : IDisposable
     static int ValidateAndMeasure(BrowserCredential[] items)
     {
         if (items.Length > Csv.MaxRows) throw Unavailable();
-        var seen = new HashSet<(string Origin, string Username)>(items.Length);
+        var seen = new HashSet<(string Origin, SecretField Username)>(items.Length);
         int size = sizeof(int);
         foreach (var item in items)
         {
@@ -511,14 +501,14 @@ internal sealed partial class PersonalVault : IDisposable
         }
     }
 
-    static BrowserCredential[] ReadPlain(ReadOnlySpan<byte> plain)
+    static BrowserCredential[] ReadPlain(ReadOnlySpan<byte> plain, CredentialBuffers buffers)
     {
         if (plain.Length > MaxPlainBytes) throw Unavailable();
         var reader = new VaultFields.Reader(plain);
         int count = reader.Number();
         if (count is < 0 or > Csv.MaxRows) throw Unavailable();
         var items = new BrowserCredential[count];
-        for (int i = 0; i < count; i++) items[i] = reader.Read();
+        for (int i = 0; i < count; i++) items[i] = reader.Read(buffers);
         if (!reader.AtEnd || ValidateAndMeasure(items) != plain.Length) throw Unavailable();
         return items;
     }
@@ -534,10 +524,24 @@ internal sealed partial class PersonalVault : IDisposable
         finally { CryptographicOperations.ZeroMemory(plain); }
     }
 
-    BrowserCredential[] Unseal(byte[] cipher)
+    BrowserCredential[] Unseal(byte[] cipher, CredentialBuffers buffers)
     {
-        byte[] plain = ProtectedData.Unprotect(cipher, DataProtectionScope.CurrentUser, optionalEntropy: gate.Entropy);
-        try { return ReadPlain(plain); }
-        finally { CryptographicOperations.ZeroMemory(plain); }
+        // Give DPAPI a pinned managed destination. A compacting collection could
+        // otherwise move the returned plaintext before we finish reading it.
+        int capacity = Math.Min(cipher.Length, MaxPlainBytes);
+        while (true)
+        {
+            var plain = GC.AllocateArray<byte>(capacity, pinned: true);
+            try
+            {
+                if (ProtectedData.TryUnprotect(cipher, DataProtectionScope.CurrentUser, plain, out int written,
+                    optionalEntropy: gate.Entropy))
+                    return ReadPlain(plain.AsSpan(0, written), buffers);
+            }
+            finally { CryptographicOperations.ZeroMemory(plain); }
+            // Do not rely on the provider always producing a larger ciphertext.
+            if (capacity == MaxPlainBytes) throw Unavailable();
+            capacity = MaxPlainBytes;
+        }
     }
 }

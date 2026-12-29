@@ -67,19 +67,19 @@ internal static partial class StorageChecks
                 Require(!PersonalVault.Exists(target) && File.ReadAllBytes(snapshot).SequenceEqual(backup) &&
                     (!Directory.Exists(target) || !Directory.EnumerateFiles(target, "*.tmp").Any()),
                     "partial recovery on full disk");
-                Require(store.Rows.SequenceEqual(entries) && File.ReadAllBytes(original).SequenceEqual(before) &&
+                Require(store.MatchesRows(entries) && File.ReadAllBytes(original).SequenceEqual(before) &&
                     !File.Exists(Snapshot(root)) && !Directory.EnumerateFiles(Primary(root), "*.tmp").Any() &&
                     !Directory.EnumerateFiles(root, "*.elbackup.tmp").Any(), "partial write on full disk");
             }
             using (var recovered = PersonalVault.Restore(target, snapshot, Recovery, Next))
-                Require(recovered.Rows.SequenceEqual(entries), "restore retry after full disk");
+                Require(recovered.MatchesRows(entries), "restore retry after full disk");
             Console.WriteLine("PASS | actual disk full during restore, snapshot unchanged, retry verified");
             using var retry = PersonalVault.Open(Primary(root), Master, false);
-            Require(retry.Rows.SequenceEqual(entries), "old data unavailable");
+            Require(retry.MatchesRows(entries), "old data unavailable");
             retry.Save(updated);
             retry.Backup(Snapshot(root), Recovery, Master);
             using var restored = PersonalVault.Restore(Path.Combine(root, "restored"), Snapshot(root), Recovery, Next);
-            Require(restored.Rows.SequenceEqual(updated), "recovery after space released");
+            Require(restored.MatchesRows(updated), "recovery after space released");
             NoMarkers(root);
             Console.WriteLine("PASS | real Windows disk-full errors, old version intact and new save restored");
         }

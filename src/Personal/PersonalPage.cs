@@ -291,7 +291,8 @@ public partial class Shell
         static byte[] PasswordBytes(System.Security.SecureString password)
         {
             char[] characters = GC.AllocateArray<char>(password.Length, pinned: true);
-            var ptr = Marshal.SecureStringToGlobalAllocUnicode(password);
+            // BSTR cleanup uses its recorded length even if the input contains a NUL.
+            var ptr = Marshal.SecureStringToBSTR(password);
             try
             {
                 Marshal.Copy(ptr, characters, 0, characters.Length);
@@ -300,7 +301,7 @@ public partial class Shell
                 try { encoding.GetBytes(characters, bytes); return bytes; }
                 catch { CryptographicOperations.ZeroMemory(bytes); throw; }
             }
-            finally { Array.Clear(characters); Marshal.ZeroFreeGlobalAllocUnicode(ptr); }
+            finally { Array.Clear(characters); Marshal.ZeroFreeBSTR(ptr); }
         }
 
         // Only create controls for the current page, even for a 10,000-row export.

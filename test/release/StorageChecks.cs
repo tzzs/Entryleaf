@@ -10,6 +10,16 @@ namespace Entryleaf;
 // Only this test executable links the implementation of StorageCheckpoint.
 internal sealed partial class PersonalVault
 {
+    internal bool MatchesRows(BrowserCredential[] expected)
+    {
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(closed, this);
+            using var fields = new CredentialBuffers();
+            return ReadRows(sealedRows, fields).SequenceEqual(expected);
+        }
+    }
+
     internal static string? InterruptAt;
     internal static string? PowerMarker;
     internal static Action? BeforeDirectory;
@@ -96,7 +106,7 @@ internal static partial class StorageChecks
         string root = Path.Combine(Path.GetTempPath(), "Entryleaf-power-" + id);
         LocalPath.Check(root);
         using var vault = PersonalVault.Open(Primary(root), Master, false);
-        Require(vault.Rows.SequenceEqual(Rows), "seed mismatch");
+        Require(vault.MatchesRows(Rows), "seed mismatch");
         if (phase.StartsWith("restore-", StringComparison.Ordinal))
         {
             PersonalVault.InterruptAt = "vault-" + phase["restore-".Length..];
@@ -177,12 +187,12 @@ internal static partial class StorageChecks
         if (phase.StartsWith("rotate-", StringComparison.Ordinal))
             MustReject(() => PersonalVault.Open(Primary(root), rotated ? Master : Next, false).Dispose());
         using var reopened = PersonalVault.Open(Primary(root), rotated ? Next : Master, false);
-        Require(reopened.Rows.SequenceEqual(phase == "vault-replaced" ? [Rows[1]] : Rows), "wrong version after exit");
+        Require(reopened.MatchesRows(phase == "vault-replaced" ? [Rows[1]] : Rows), "wrong version after exit");
         Require(File.Exists(Snapshot(root)) == (phase == "backup-stored"), "partial backup promoted");
         if (phase == "backup-stored")
         {
             using var restored = PersonalVault.Restore(Path.Combine(root, "restored"), Snapshot(root), Recovery, Next);
-            Require(restored.Rows.SequenceEqual(Rows), "backup after exit");
+            Require(restored.MatchesRows(Rows), "backup after exit");
         }
         NoMarkers(root);
     }
@@ -241,7 +251,7 @@ internal static partial class StorageChecks
         }
         finally { PersonalVault.InterruptAt = null; }
         using var reopened = PersonalVault.Open(Primary(root), Master, false);
-        Require(vault.Rows.SequenceEqual(Rows) && reopened.Rows.SequenceEqual(Rows) &&
+        Require(vault.MatchesRows(Rows) && reopened.MatchesRows(Rows) &&
             File.ReadAllBytes(path).SequenceEqual(before) && !File.Exists(Snapshot(root)) &&
             !Directory.EnumerateFiles(root, "*.tmp", SearchOption.AllDirectories).Any(), "failed write changed data");
         NoMarkers(root);
@@ -266,7 +276,7 @@ internal static partial class StorageChecks
             !Directory.EnumerateDirectories(directory.FullName, "transfer-*").Any(), "changed ACL allowed writes");
         ProcessHardening.HardenDirectory(directory.FullName);
         using var reopened = PersonalVault.Open(directory.FullName, Master, false);
-        Require(reopened.Rows.SequenceEqual(Rows), "permission recovery");
+        Require(reopened.MatchesRows(Rows), "permission recovery");
         Console.WriteLine("PASS | changed permissions prevent unlock, save, export and handoff");
     }
 

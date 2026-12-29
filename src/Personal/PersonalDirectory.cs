@@ -89,10 +89,9 @@ public partial class Shell
         void DisplayRow(Panel panel, VaultListing item, int index)
         {
             var details = new ProtectedTextBlock {
-                Text = "", FontSize = 13.5, TextWrapping = TextWrapping.Wrap,
-                FontFamily = new FontFamily("Cascadia Mono, Consolas"), LineHeight = 22
+                FontSize = 13.5, FontFamily = new FontFamily("Cascadia Mono, Consolas")
             };
-            details.SetResourceReference(TextBlock.ForegroundProperty, "Ink");
+            details.SetResourceReference(Control.ForegroundProperty, "Ink");
             AutomationProperties.SetAutomationId(details, "SecretDisplay" + index);
             var detailsCard = new Border {
                 Child = details, Visibility = Visibility.Collapsed, CornerRadius = new CornerRadius(10),
@@ -112,12 +111,17 @@ public partial class Shell
                 bool visible = detailsCard.IsVisible;
                 Conceal();
                 if (visible) return;
-                details.Text = store!.Reveal(item.Index);
+                try { details.Show(store!.Reveal(item.Index)); }
+                catch (System.Security.Cryptography.CryptographicException)
+                {
+                    Message("无法安全显示凭据，请稍后再试。", true);
+                    return;
+                }
                 detailsCard.Visibility = Visibility.Visible;
                 show.Content = "隐藏";
                 AutomationProperties.SetName(show, "隐藏账号和密码");
                 hide = () => {
-                    details.Text = "";
+                    details.Clear();
                     detailsCard.Visibility = Visibility.Collapsed;
                     show.Content = "显示 15 秒";
                     AutomationProperties.SetName(show, "显示账号和密码 15 秒");

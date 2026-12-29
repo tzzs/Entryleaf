@@ -48,6 +48,14 @@ internal static class Csv
     // Row zero is the header. Each importer checks its own schema and account rules.
     internal static IEnumerable<(int Number, List<string> Fields)> Rows(byte[] bytes)
     {
+        // Only the demo format uses immutable strings. Personal imports use Cells.
+        foreach (var (number, row) in Cells(bytes))
+            yield return (number, row.ConvertAll(static cell => cell.ToString()));
+    }
+
+    // A row borrows its fields from the iterator. Copy any retained fields before disposal.
+    internal static IEnumerable<(int Number, List<ReadOnlyMemory<char>> Fields)> Cells(byte[] bytes)
+    {
         if (bytes.Length > MaxBytes) throw new InvalidDataException("INPUT_SIZE");
         int length;
         try { length = Utf8.GetCharCount(bytes); }
@@ -63,11 +71,11 @@ internal static class Csv
         finally { Array.Clear(csv); }
     }
 
-    static IEnumerable<(int Number, List<string> Fields)> Parse(char[] csv)
+    static IEnumerable<(int Number, List<ReadOnlyMemory<char>> Fields)> Parse(char[] csv)
     {
         int rows = 0, width = 0;
         int pos = csv.Length > 0 && csv[0] == '\uFEFF' ? 1 : 0;
-        string ReadField()
+        ReadOnlyMemory<char> ReadField()
         {
             if (pos == csv.Length || csv[pos] != '"')
             {
@@ -76,7 +84,7 @@ internal static class Csv
                 pos = length < 0 ? csv.Length : start + length;
                 if (pos - start > MaxField) throw new InvalidDataException("FIELD_SIZE");
                 if (pos < csv.Length && csv[pos] == '"') throw new InvalidDataException("CSV_SYNTAX");
-                return new string(csv, start, pos - start);
+                return csv.AsMemory(start, pos - start);
             }
 
             // Unescape doubled quotes in the consumed part of the same wipeable buffer.
@@ -91,7 +99,7 @@ internal static class Csv
                 written += length;
                 pos = end + 1;
                 if (pos == csv.Length || csv[pos] != '"')
-                    return new string(csv, first, written);
+                    return csv.AsMemory(first, written);
                 if (written == MaxField) throw new InvalidDataException("FIELD_SIZE");
                 csv[first + written++] = '"';
                 pos++;
@@ -100,7 +108,7 @@ internal static class Csv
 
         while (pos < csv.Length)
         {
-            var row = new List<string>(5);
+            var row = new List<ReadOnlyMemory<char>>(5);
             while (true)
             {
                 if (row.Count == 5) throw new InvalidDataException("COLUMN_COUNT");

@@ -17,7 +17,8 @@ internal sealed partial class PersonalVault
             lock (gate)
             {
                 ObjectDisposedException.ThrowIf(closed, this);
-                return new ImportReview(this, BrowserImport.Preview(bytes, source, ReadRows(sealedRows)));
+                using var buffers = new CredentialBuffers();
+                return new ImportReview(this, BrowserImport.Preview(bytes, source, ReadRows(sealedRows, buffers), buffers));
             }
         }
         finally { CryptographicOperations.ZeroMemory(bytes); }
@@ -53,7 +54,7 @@ internal sealed partial class PersonalVault
             if (!ReferenceEquals(revision, owner.revision)) throw new PersonalVaultChangedException();
         }
 
-        internal string ConflictUsername(int index)
+        internal LockedText ConflictUsername(int index)
         {
             lock (owner.gate)
             {
@@ -61,7 +62,7 @@ internal sealed partial class PersonalVault
                 var row = conflicts[index];
                 using var aes = new AesGcm(owner.gate.MemoryKey, TagBytes);
                 var plain = GC.AllocateArray<byte>(row.Length, pinned: true);
-                try { return row.Decrypt(aes, plain).Username(); }
+                try { return row.Decrypt(aes, plain).Username(index); }
                 finally { CryptographicOperations.ZeroMemory(plain); }
             }
         }
@@ -72,7 +73,8 @@ internal sealed partial class PersonalVault
             {
                 EnsureCurrent();
                 var rows = BrowserImport.Merge(owner.sealedRows, added, conflicts, targets, replacements);
-                owner.Save(owner.ReadRows(rows));
+                using var buffers = new CredentialBuffers();
+                owner.Save(owner.ReadRows(rows, buffers));
             }
         }
     }

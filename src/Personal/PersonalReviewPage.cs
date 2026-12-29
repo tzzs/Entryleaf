@@ -180,9 +180,9 @@ public partial class Shell
             string label, int index, CheckBox check)
         {
             var controls = new StackPanel();
-            var display = new ProtectedTextBlock { Visibility = Visibility.Collapsed, TextWrapping = TextWrapping.Wrap,
+            var display = new ProtectedTextBlock { Visibility = Visibility.Collapsed,
                 Margin = new Thickness(12, 4, 12, 8), FontSize = 14 };
-            display.SetResourceReference(TextBlock.ForegroundProperty, "Ink");
+            display.SetResourceReference(Control.ForegroundProperty, "Ink");
             AutomationProperties.SetAutomationId(display, "ConflictUsername" + index);
             string prompt = $"核对冲突 {index + 1} 的用户名 15 秒";
             Button verify = null!;
@@ -190,12 +190,17 @@ public partial class Shell
                 bool wasVisible = display.IsVisible;
                 Conceal();
                 if (wasVisible) return;
-                display.Text = $"冲突 {index + 1} 的用户名    {plan.ConflictUsername(index)}";
+                try { display.Show(plan.ConflictUsername(index)); }
+                catch (System.Security.Cryptography.CryptographicException)
+                {
+                    Message("无法安全显示用户名，请稍后再试。", true);
+                    return;
+                }
                 display.Visibility = Visibility.Visible;
                 verify.Content = "隐藏用户名";
                 AutomationProperties.SetName(verify, "隐藏用户名");
                 hide = () => {
-                    display.Text = "";
+                    display.Clear();
                     display.Visibility = Visibility.Collapsed;
                     verify.Content = "核对用户名";
                     AutomationProperties.SetName(verify, prompt);

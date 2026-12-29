@@ -15,8 +15,28 @@ using Product = Entryleaf.WindowsBrowserSources.Product;
 
 namespace Entryleaf;
 
+internal sealed partial class ProtectedTextBlock
+{
+    internal bool ShowsForTest(string text) =>
+        visible != null && visible.Span.Contains(text, StringComparison.Ordinal);
+
+    internal char[]? BufferForTest => visible?.Buffer;
+}
+
 public partial class Shell
 {
+    sealed partial class PersonalPage
+    {
+        internal static bool CheckPasswordEncoding()
+        {
+            using var input = new System.Security.SecureString();
+            foreach (char c in "合成\0示例🌱") input.AppendChar(c);
+            var bytes = PasswordBytes(input);
+            try { return bytes.AsSpan().SequenceEqual("合成\0示例🌱"u8); }
+            finally { CryptographicOperations.ZeroMemory(bytes); }
+        }
+    }
+
     // No command-line paths. All test exports, passwords and destinations are synthetic.
     static int CheckBrowserImport()
     {
@@ -28,6 +48,7 @@ public partial class Shell
 
     static int CheckBrowserImport(Guid id, string root)
     {
+        using var snapshotBuffers = new CredentialBuffers();
         LocalPath.Check(root);
         ProcessHardening.HardenDirectory(root);
         string report = File.Exists(Path.GetFullPath(@"..\..\..\..\Entryleaf.csproj", AppContext.BaseDirectory))
@@ -203,7 +224,8 @@ public partial class Shell
             await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.ContextIdle);
             w.UpdateLayout();
         }
-        bool Shows(string text) => Elements<TextBlock>(w.ToolPanel).Any(t => t.IsVisible && t.Text.Contains(text));
+        bool Shows(string text) => Elements<TextBlock>(w.ToolPanel).Any(t => t.IsVisible && t.Text.Contains(text)) ||
+            Elements<ProtectedTextBlock>(w.ToolPanel).Any(t => t.IsVisible && t.ShowsForTest(text));
         void Shot(string name)
         {
             phase = "capture " + name;
@@ -217,7 +239,7 @@ public partial class Shell
         BrowserCredential[] Reopen()
         {
             var key = Encoding.UTF8.GetBytes(master);
-            try { using var vault = PersonalVault.Open(directory, key, false); return vault.Rows; }
+            try { using var vault = PersonalVault.Open(directory, key, false); return vault.ReadForTest(snapshotBuffers); }
             finally { CryptographicOperations.ZeroMemory(key); }
         }
         async void Run(object? sender, EventArgs args)
@@ -226,6 +248,7 @@ public partial class Shell
             try
             {
                 phase = "gate";
+                Require(PersonalPage.CheckPasswordEncoding(), "full length of protected Unicode input");
                 w.Theme.SelectedIndex = 1;
                 w.UpdateLayout();
                 Shot("start");
@@ -457,6 +480,9 @@ public partial class Shell
                 await Click("RevealPersonal0");
                 Require(Shows("SYNTHETIC-atlas") && !Shows("SYNTHETIC-new"), "explicit reveal after search");
                 var secretDisplay = Find<ProtectedTextBlock>("SecretDisplay0")!;
+                var displayBuffer = secretDisplay.BufferForTest!;
+                Require(secretDisplay.ActualWidth > 0 && secretDisplay.ActualHeight >= 44 &&
+                    displayBuffer.AsSpan().ContainsAnyExcept('\0'), "reveal measures both lines");
                 var secretPeer = UIElementAutomationPeer.CreatePeerForElement(secretDisplay)!;
                 Require(secretPeer.IsPassword() && !secretPeer.GetName().Contains("SYNTHETIC-") &&
                     !secretPeer.GetName().Contains("synthetic-iris") &&
@@ -465,6 +491,8 @@ public partial class Shell
                     "revealed password hidden from Windows UI Automation tree");
                 query.Clear();
                 w.UpdateLayout();
+                Require(!displayBuffer.AsSpan().ContainsAnyExcept('\0') && secretDisplay.BufferForTest == null,
+                    "changing search erases the source of the displayed text");
                 Require(!Shows("SYNTHETIC-") && Shows("garden.example"), "search change hides the previously revealed result");
                 await Click("RevealPersonal0");
                 Require(Shows("SYNTHETIC-new") && !Shows("SYNTHETIC-atlas"), "first row is revealed independently");

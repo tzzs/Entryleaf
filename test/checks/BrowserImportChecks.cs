@@ -34,9 +34,10 @@ internal static class BrowserImportChecks
 
     private static void FieldsAndUrls()
     {
+        using var buffers = new CredentialBuffers();
         var chrome = BrowserImport.Preview(Bytes("\uFEFF\"name\",url,username,password,note\r\n"
             + "\"站点,一\",https://garden.example/a,\" 访客,甲 \",\" a,\"\"b\"\"\nc \",\" 行一\r\n行二 \"\r\n"
-            + ",http://garden.example/@ok,,  ,"), Product.Chrome, []);
+            + ",http://garden.example/@ok,,  ,"), Product.Chrome, [], buffers);
         var first = new BrowserCredential("站点,一", "https://garden.example/a", " 访客,甲 ", " a,\"b\"\nc ",
             " 行一\r\n行二 ", Product.Chrome);
         var emptyUser = new BrowserCredential("", "http://garden.example/@ok", "", "  ", "", Product.Chrome);
@@ -47,20 +48,34 @@ internal static class BrowserImportChecks
         Check(BrowserCredential.ValidatedOrigin(first with { Source = (Product)99 }) == null);
 
         var standard = BrowserImport.Preview(Bytes("name,url,username,password\r\n"
-            + "Garden,https://garden.example/,user,pass\r\n"), Product.Edge, []);
+            + "Garden,https://garden.example/,user,pass\r\n"), Product.Edge, [], buffers);
         Check(standard.Added.Single() == new BrowserCredential("Garden", "https://garden.example/", "user", "pass", "", Product.Edge));
 
         var edge = BrowserImport.Preview(Bytes("Password,Username,URL\n"
             + "a,b,https://guest@garden.example/\na,b,https://@garden.example/\n"
             + "a,b,file:///local\na,b,android://app\na,b,/relative\na,b,https://bad host/\n"
-            + ",b,https://garden.example/\npass,user,https://[::1]:8443/?q=@"), Product.Edge, []);
+            + ",b,https://garden.example/\npass,user,https://[::1]:8443/?q=@"), Product.Edge, [], buffers);
         Check(edge.Skipped == 7 && edge.Ambiguous == 0 && edge.Duplicates == 0);
         Check(edge.Added.Single() == new BrowserCredential("", "https://[::1]:8443/?q=@", "user", "pass", "", Product.Edge));
         Check(edge.Added.Single().Origin == "https://[::1]:8443");
+        var row = chrome.Added[0];
+        Check(row.Password.ToString() == "[redacted]" && row.Username.Valid);
+        buffers.Dispose();
+        Check(!row.Username.Span.ContainsAnyExcept('\0') && !row.Password.Span.ContainsAnyExcept('\0') &&
+            !row.Note.Span.ContainsAnyExcept('\0') && !row.Password.Valid);
+        Check(BrowserCredential.ValidatedOrigin(first with { Username = default }) == null);
+        Check(BrowserCredential.ValidatedOrigin(first with { Note = default }) == null);
+        using var reader = Csv.Cells(Bytes(Header + "https://a.example,u,\"a\"\"b\"")).GetEnumerator();
+        Check(reader.MoveNext() && reader.MoveNext());
+        var field = reader.Current.Fields[2];
+        Check(field.Span.SequenceEqual("a\"b"));
+        reader.Dispose();
+        Check(!field.Span.ContainsAnyExcept('\0'));
     }
 
     private static void ConflictsAndSelection()
     {
+        using var buffers = new CredentialBuffers();
         var a = new BrowserCredential("A", "https://bücher.example:443/old", "Alex", "old-a", "keep", Product.Chrome);
         var b = new BrowserCredential("B", "https://studio.example", "Ben", "old-b", "", Product.Chrome);
         var c = new BrowserCredential("C", "https://other.example", "Cat", "same", "kept", Product.Chrome);
@@ -69,7 +84,7 @@ internal static class BrowserImportChecks
             + "https://studio.example/new,Ben,new-b\nHTTPS://XN--BCHER-KVA.EXAMPLE/,Alex,new-a\n"
             + "https://bücher.example/other,Alex,new-a\nhttps://other.example/,Cat,same\n"
             + "https://studio.example,ben,p\nhttp://studio.example,Ben,p\nhttps://studio.example:8443,Ben,p\n"
-            + "https://studio.example/again,ben,p"), Product.Edge, original);
+            + "https://studio.example/again,ben,p"), Product.Edge, original, buffers);
         var newB = new BrowserCredential("", "https://studio.example/new", "Ben", "new-b", "", Product.Edge);
         var newA = new BrowserCredential("", "HTTPS://XN--BCHER-KVA.EXAMPLE/", "Alex", "new-a", "", Product.Edge);
         var lower = new BrowserCredential("", "https://studio.example", "ben", "p", "", Product.Edge);
@@ -86,16 +101,17 @@ internal static class BrowserImportChecks
         plan.Added[0] = c;
         Check(plan.Merge(new HashSet<int>()).SequenceEqual([a, b, c, lower, http, port]));
         Check(plan.Merge(new HashSet<int> { 0 }).SequenceEqual([a, newB, c, lower, http, port]));
-        Reject("VAULT_INVALID", () => BrowserImport.Preview(Bytes(Header), Product.Edge, [a, newA]));
+        Reject("VAULT_INVALID", () => BrowserImport.Preview(Bytes(Header), Product.Edge, [a, newA], buffers));
     }
 
     private static void AmbiguousGroups()
     {
+        using var buffers = new CredentialBuffers();
         var saved = new BrowserCredential("A", "https://a.example", "u", "old", "", Product.Edge);
         var plan = BrowserImport.Preview(Bytes(Header
             + "https://a.example,u,old\nhttps://b.example,,one\nhttps://a.example/path,u,new\n"
             + "https://b.example,,two\nhttps://a.example,u,old\nhttps://bad.example,u,\nhttps://c.example,,ok"),
-            Product.Chrome, [saved]);
+            Product.Chrome, [saved], buffers);
         var good = new BrowserCredential("", "https://c.example", "", "ok", "", Product.Chrome);
         Check(plan.Ambiguous == 5 && plan.Skipped == 6 && plan.Duplicates == 0);
         Check(plan.Conflicts.Length == 0 && plan.Added.Single() == good);
@@ -106,7 +122,7 @@ internal static class BrowserImportChecks
         var second = saved with { Username = "v" };
         var mixed = BrowserImport.Preview(Bytes(Header +
             "https://a.example,u,first\nhttps://a.example,v,new\nhttps://a.example,u,first\n" +
-            "https://a.example/second,v,new\nhttps://a.example,u,other"), Product.Chrome, [saved, second]);
+            "https://a.example/second,v,new\nhttps://a.example,u,other"), Product.Chrome, [saved, second], buffers);
         Check(mixed.Ambiguous == 3 && mixed.Skipped == 3 && mixed.Duplicates == 1);
         Check(mixed.Conflicts.Single().Username == "v");
         Check(mixed.Merge(new HashSet<int> { 0 }).SequenceEqual([saved,
@@ -115,7 +131,8 @@ internal static class BrowserImportChecks
 
     private static void SyntaxAndLimits()
     {
-        static BrowserImport Preview(byte[] data) => BrowserImport.Preview(data, Product.Chrome, []);
+        using var buffers = new CredentialBuffers();
+        BrowserImport Preview(byte[] data) => BrowserImport.Preview(data, Product.Chrome, [], buffers);
         const string row = "https://a.example,u,p\n";
         Reject("HEADER", () => Preview([]));
         Reject("HEADER", () => Preview(Bytes("url,username,username,password")));
@@ -125,7 +142,7 @@ internal static class BrowserImportChecks
         Reject("INPUT_SIZE", () => Preview(new byte[2 * 1024 * 1024 + 1]));
         Reject("CSV_SYNTAX", () => Preview(Bytes(Header + row + "\"unfinished")));
         Reject("COLUMN_COUNT", () => Preview(Bytes(Header + row + "a,b")));
-        Reject("BROWSER_SOURCE", () => BrowserImport.Preview(Bytes(Header), (Product)99, []));
+        Reject("BROWSER_SOURCE", () => BrowserImport.Preview(Bytes(Header), (Product)99, [], buffers));
         var longRow = Header + "https://a.example,u," + new string('x', 16_384);
         Check(Preview(Bytes(longRow)).Added.Single().Password.Length == 16_384);
         Reject("FIELD_SIZE", () => Preview(Bytes(longRow + "x")));
@@ -139,9 +156,9 @@ internal static class BrowserImportChecks
         var saved = Preview(Bytes(full)).Merge(new HashSet<int>());
         Check(saved.Length == 10_000);
         Reject("ROW_LIMIT", () => Preview(Bytes(full + row)));
-        var extra = BrowserImport.Preview(Bytes(Header + row), Product.Edge, saved);
+        var extra = BrowserImport.Preview(Bytes(Header + row), Product.Edge, saved, buffers);
         Reject("VAULT_CAPACITY", () => extra.Merge(new HashSet<int>()));
-        var update = BrowserImport.Preview(Bytes(Header + "https://a.example,u0,new"), Product.Edge, saved);
+        var update = BrowserImport.Preview(Bytes(Header + "https://a.example,u0,new"), Product.Edge, saved, buffers);
         var replaced = update.Merge(new HashSet<int> { 0 });
         Check(replaced.Length == 10_000 && replaced[0].Password == "new" && saved[0].Password == "p");
     }
