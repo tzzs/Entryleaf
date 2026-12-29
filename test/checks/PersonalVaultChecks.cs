@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
@@ -94,6 +96,7 @@ internal static class PersonalVaultChecks
         Check(!Directory.EnumerateFileSystemEntries(inherited).Any() &&
             !ProcessHardening.IsDirectoryHardened(inherited), "no files or permission changes on refusal");
         using var first = Open(create: true);
+        CheckReview(emptyTestDirectory);
         CheckTransferRecovery(emptyTestDirectory);
         Check(first.Rows.Length == 0 && PersonalVault.Exists(directory), "create empty vault");
         Check(ProcessHardening.IsDirectoryHardened(directory), "vault directory NTFS ACL restricted");
@@ -117,8 +120,9 @@ internal static class PersonalVaultChecks
         Check(first.Search("login").Length == 0 && first.Search("SYNTHETIC").Length == 0 &&
             first.Search("备注").Length == 0, "search excludes URL paths, passwords and notes");
         var revealed = first.Reveal(0);
-        Check(revealed.Username == chrome.Username && revealed.Password == chrome.Password && revealed.Note == chrome.Note,
-            "on-demand single-entry memory decryption");
+        Check(revealed == $"用户名    {chrome.Username}\n密码    {chrome.Password}\n备注    {chrome.Note}" &&
+            first.Reveal(1) == $"用户名    {edge.Username}\n密码    {edge.Password}",
+            "one display string per reveal, including Unicode and empty notes");
         byte[] original = File.ReadAllBytes(path);
         CheckBackups(emptyTestDirectory, first, expected, Encoding.UTF8.GetBytes(phrase));
         CheckChangeMaster(emptyTestDirectory, expected);
@@ -200,6 +204,50 @@ internal static class PersonalVaultChecks
             !Directory.EnumerateFiles(directory, "*.tmp").Any(), "clear and clean up");
     }
 
+    static void CheckReview(string root)
+    {
+        using (var keys = new SessionKeys())
+        {
+            Span<byte> session = keys.MemoryKey, derived = keys.Entropy;
+            session.Fill(1);
+            derived.Fill(2);
+            Check(session.Length == 32 && derived.Length == 32 && session[0] == 1, "independent key slots");
+            keys.Dispose();
+            Check(!session.ContainsAnyExcept((byte)0) && !derived.ContainsAnyExcept((byte)0), "wipe before unlock");
+            Reject<ObjectDisposedException>(() => _ = keys.MemoryKey.Length, "closed key page");
+        }
+
+        string folder = Path.Combine(root, "review");
+        using var vault = PersonalVault.Open(folder, "SYNTHETIC-review-session"u8.ToArray(), true);
+        vault.Save([new("", "https://one.example/", "alias", "old", "", Product.Edge)]);
+        const string rows = "url,username,password,note\r\n" +
+            "https://one.example/,alias,new,changed\r\n" +
+            "https://two.example/,second,\"quoted\"\"value\",note\r\n";
+        byte[] bad = "url,username,password\r\nx,y,\"incomplete"u8.ToArray();
+        Reject<InvalidDataException>(() => vault.PreviewImport(bad, Product.Chrome), "malformed preview");
+        Check(!bad.AsSpan().ContainsAnyExcept((byte)0), "malformed input cleared");
+        var input = Encoding.UTF8.GetBytes(rows);
+        var plan = vault.PreviewImport(input, Product.Chrome);
+        Check(!input.AsSpan().ContainsAnyExcept((byte)0) && plan.Added.Length == 1 && plan.Conflicts.Length == 1 &&
+            plan.ConflictUsername(0) == "alias" && plan.Added[0].Origin == "https://two.example",
+            "cleared input and redacted review with on-demand conflict verification");
+        plan.Added[0] = plan.Conflicts[0];
+        Reject<InvalidDataException>(() => plan.Commit(new HashSet<int> { 1 }),
+            "invalid replacement cannot affect the vault");
+        Check(vault.Count == 1 && vault.Rows[0].Password == "old", "rejection leaves original unchanged");
+        plan.Commit(new HashSet<int> { 0 });
+        Check(vault.Rows.Select(r => r.Password).SequenceEqual(["new", "quoted\"value"]),
+            "sealed preview preserves decisions and escaped quotes");
+        Reject<PersonalVaultChangedException>(() => plan.ConflictUsername(0), "stale conflict hidden");
+        Reject<PersonalVaultChangedException>(() => plan.Commit(new HashSet<int>()),
+            "no reuse after commit");
+        var pending = vault.PreviewImport(Encoding.UTF8.GetBytes(rows.Replace(",new,", ",next,")), Product.Edge);
+        vault.Dispose();
+        Reject<ObjectDisposedException>(() => pending.ConflictUsername(0), "locked review cannot disclose");
+        Reject<ObjectDisposedException>(() => pending.Commit(new HashSet<int>()),
+            "locked review cannot commit");
+    }
+
     static void CheckChangeMaster(string root, BrowserCredential[] rows)
     {
         byte[] password = "SYNTHETIC-old-master"u8.ToArray(), next = "SYNTHETIC-new-master"u8.ToArray();
@@ -223,9 +271,52 @@ internal static class PersonalVaultChecks
             "all rows under fresh salt");
     }
 
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    static extern bool CreateHardLinkW(string link, string original, IntPtr attributes);
+
+    static void CheckManualCleanup(string root)
+    {
+        string selected = Path.Combine(root, "manual.csv"), link = Path.Combine(root, "other.csv");
+        const string sample = "url,username,password\r\nhttps://manual.example/,qa,SYNTHETIC\r\n";
+        File.WriteAllText(selected, sample);
+        var data = SelectedExport.Read(selected, out var original);
+        CryptographicOperations.ZeroMemory(data);
+        Check(original.CanDelete && CreateHardLinkW(link, selected, IntPtr.Zero), "create second test link");
+        Check(!original.TryDelete(out bool overwritten) && !overwritten && File.ReadAllText(link) == sample &&
+            File.ReadAllText(selected) == sample, "later hard link prevents both overwrite and delete");
+        data = SelectedExport.Read(selected, out var ambiguous);
+        CryptographicOperations.ZeroMemory(data);
+        File.Delete(link);
+        Check(!ambiguous.CanDelete && !ambiguous.TryDelete(out _) && File.ReadAllText(selected) == sample,
+            "ambiguous selection never acquires delete permission");
+        File.SetAttributes(selected, FileAttributes.ReadOnly);
+        try
+        {
+            Check(!original.TryDelete(out overwritten) && !overwritten && File.ReadAllText(selected) == sample,
+                "read-only selection left intact");
+        }
+        finally { File.SetAttributes(selected, FileAttributes.Normal); }
+        Check(original.TryDelete(out overwritten) && overwritten && !File.Exists(selected),
+            "explicit cleanup flushes and deletes the same file");
+    }
+
     static void CheckTransferRecovery(string root)
     {
         ProcessHardening.HardenDirectory(root);
+        CheckManualCleanup(root);
+        using (var protectedTransfer = new BrowserTransfer(root, Product.Chrome, 0))
+        {
+            string path = protectedTransfer.Destination;
+            Check(File.GetAttributes(Path.GetDirectoryName(path)!).HasFlag(FileAttributes.Encrypted),
+                "EFS enabled before publishing destination");
+            File.WriteAllText(path, "SYNTHETIC-EXPORT");
+            Check(File.GetAttributes(path).HasFlag(FileAttributes.Encrypted), "new export inherits EFS");
+            // Model a writer that explicitly chose an unencrypted output.
+            File.Decrypt(path);
+            Check(protectedTransfer.TryReceive(0) == null, "stability check also applies to unexpected files");
+            Check(Reject<InvalidDataException>(() => protectedTransfer.TryReceive(800), "unencrypted handoff rejected")
+                .Message == "TRANSFER_UNPROTECTED" && !File.Exists(path), "no silent downgrade on receipt");
+        }
         string selected = Path.Combine(root, "selected.csv");
         File.WriteAllText(selected, "SYNTHETIC-ORIGINAL");
         using var live = new BrowserTransfer(root, Product.Edge, 0);

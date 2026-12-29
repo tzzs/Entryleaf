@@ -42,7 +42,7 @@ internal sealed partial class PersonalVault
 
     static byte[] EncryptBackup(BrowserCredential[] rows, byte[] password)
     {
-        byte[] plain = new byte[ValidateAndMeasure(rows)];
+        byte[] plain = GC.AllocateArray<byte>(ValidateAndMeasure(rows), pinned: true);
         try
         {
             var image = new byte[HeaderSize + plain.Length + TagBytes];
@@ -69,7 +69,7 @@ internal sealed partial class PersonalVault
         ReadOnlySpan<byte> header = image.AsSpan(0, HeaderSize);
         if (!header.StartsWith(BackupSignature)) throw Unavailable();
         using var aes = BackupCipher(password, header);
-        byte[] plain = new byte[size];
+        byte[] plain = GC.AllocateArray<byte>(checked((int)size), pinned: true);
         try
         {
             aes.Decrypt(header[^NonceBytes..], image.AsSpan(HeaderSize, plain.Length),

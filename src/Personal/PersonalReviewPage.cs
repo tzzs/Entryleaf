@@ -14,7 +14,7 @@ public partial class Shell
 {
     sealed partial class PersonalPage
     {
-        void Review(BrowserImport plan, SelectedExport? selection)
+        void Review(PersonalVault.ImportReview plan, SelectedExport? selection)
         {
             acceptingDrop = false;
             var added = plan.Added;
@@ -112,7 +112,7 @@ public partial class Shell
                 AutomationProperties.SetAutomationId(check, "ReplacePersonal" + index);
                 check.Checked += ChooseReplacement;
                 check.Unchecked += ChooseReplacement;
-                if (ambiguous) AddConflictChoice(panel, item, label, index, check);
+                if (ambiguous) AddConflictChoice(panel, plan, item, label, index, check);
                 else AddToolRow(panel, item.Origin, label, check);
 
                 void ChooseReplacement(object sender, RoutedEventArgs e)
@@ -134,14 +134,13 @@ public partial class Shell
             {
                 if (added.Length + replacements.Count == 0 || !Active) return;
                 Conceal();
-                var target = store!;
                 working = true;
                 content.IsEnabled = false;
                 Message("正在加密并核对写入结果…");
                 try
                 {
-                    var rows = plan.Merge(replacements);
-                    await Task.Run(() => target.Save(rows));
+                    var selected = new HashSet<int>(replacements);
+                    await Task.Run(() => plan.Commit(selected));
                     if (Current)
                     {
                         bool offerCleanup = selection?.CanDelete == true;
@@ -177,7 +176,8 @@ public partial class Shell
 
         // Two accounts at the same site may have the same masked label. Allow
         // explicit, short-lived verification without showing a password or note.
-        void AddConflictChoice(Panel panel, BrowserCredential item, string label, int index, CheckBox check)
+        void AddConflictChoice(Panel panel, PersonalVault.ImportReview plan, VaultListing item,
+            string label, int index, CheckBox check)
         {
             var controls = new StackPanel();
             var display = new ProtectedTextBlock { Visibility = Visibility.Collapsed, TextWrapping = TextWrapping.Wrap,
@@ -190,7 +190,7 @@ public partial class Shell
                 bool wasVisible = display.IsVisible;
                 Conceal();
                 if (wasVisible) return;
-                display.Text = $"冲突 {index + 1} 的用户名    {item.Username}";
+                display.Text = $"冲突 {index + 1} 的用户名    {plan.ConflictUsername(index)}";
                 display.Visibility = Visibility.Visible;
                 verify.Content = "隐藏用户名";
                 AutomationProperties.SetName(verify, "隐藏用户名");

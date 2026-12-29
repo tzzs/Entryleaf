@@ -27,14 +27,16 @@ public partial class Shell
                 };
                 cleanBox.SetResourceReference(Border.BackgroundProperty, "DangerSoft");
                 cleanBox.SetResourceReference(Border.BorderBrushProperty, "DangerBorder");
-                var delete = ActionButton("删除明文 CSV", "DeleteImportedCsv", () => {
-                    bool removed = cleanupCandidate.TryDelete();
+                var delete = ActionButton("覆盖并删除 CSV", "DeleteImportedCsv", () => {
+                    bool removed = cleanupCandidate.TryDelete(out bool overwritten);
                     if (removed) cleanBox.Visibility = Visibility.Collapsed;
-                    Message(removed ? "已删除刚才导入的明文 CSV 文件。" : "未删除 CSV。原文件可能已移动、修改或被占用。请检查文件，关闭占用后可重试。", !removed);
+                    Message(!removed ? "未删除 CSV。请检查文件是否被移动、修改、占用或禁止写入。"
+                        : overwritten ? "已覆盖并请求删除该 CSV。旧数据块或其他副本仍可能保留明文。"
+                        : "已请求删除 CSV，但无法确认覆盖完成。请检查原位置，明文可能仍有残留。", !overwritten);
                 });
                 delete.SetResourceReference(Control.ForegroundProperty, "Danger");
                 delete.SetResourceReference(Control.BorderBrushProperty, "DangerBorder");
-                cleanBox.Child = ToolRow("清理刚才导入的明文 CSV", "核对记录后再删除。只会删除刚才读取且未发生变化的原文件。",
+                cleanBox.Child = ToolRow("清理刚才导入的明文 CSV", "请先核对记录。将尝试覆盖并删除未变化的原文件，无法保证物理擦除。",
                     delete, "Danger");
                 content.Children.Add(cleanBox);
             }
@@ -110,8 +112,7 @@ public partial class Shell
                 bool visible = detailsCard.IsVisible;
                 Conceal();
                 if (visible) return;
-                var secret = store!.Reveal(item.Index);
-                details.Text = $"用户名    {secret.Username}\n密码    {secret.Password}" + (secret.Note.Length > 0 ? "\n备注    " + secret.Note : "");
+                details.Text = store!.Reveal(item.Index);
                 detailsCard.Visibility = Visibility.Visible;
                 show.Content = "隐藏";
                 AutomationProperties.SetName(show, "隐藏账号和密码");

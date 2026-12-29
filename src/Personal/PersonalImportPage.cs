@@ -17,7 +17,7 @@ public partial class Shell
     {
         Product source;
         // Only a user-selected file survives the handoff and can be offered for deletion.
-        (BrowserImport Plan, SelectedExport? Selection)? pendingReview;
+        (PersonalVault.ImportReview Plan, SelectedExport? Selection)? pendingReview;
         (string Message, Product Source, SelectedExport? Cleanup)? pendingCompletion;
         bool acceptingDrop;
 
@@ -205,7 +205,7 @@ public partial class Shell
             var instruction = ToolText(info.Instructions, 14, true);
             instruction.Margin = new Thickness(0, 6, 0, 0);
             guideStack.Children.Add(instruction);
-            var note = ToolText("如果已打开密码管理器，点「只复制接收路径」。每次接收有效期为 5 分钟。", 13, false, "Muted");
+            var note = ToolText("接收路径有效 5 分钟。点击复制路径会启用 Windows EFS 加密临时目录，首次使用可能为当前用户创建加密证书。浏览器仍能读取导出内容。", 13, false, "Muted");
             note.Margin = new Thickness(0, 6, 0, 0);
             note.LineHeight = 19;
             guideStack.Children.Add(note);
@@ -233,16 +233,16 @@ public partial class Shell
             ToolHeading(existing, "已经导出过密码？");
             var select = ActionButton("选择 CSV…", "PickExport", SelectFile);
             select.Margin = new Thickness(0);
-            AddToolRow(existing, "从本机文件导入", "或将导出的 CSV 直接拖放到下方区域。导入后可一键删除明文副本。", select);
+            AddToolRow(existing, "从本机文件导入", "已有的 CSV 可能留下明文。导入后的覆盖和删除无法保证物理擦除。", select);
             existing.Children.Add(CreateDropZone("将导出的 CSV 文件拖放到此处", "支持 Chrome / Edge 标准导出格式 · 仅限本机单个文件", "DropCsvZone"));
 
             void Start(bool openBrowser)
             {
                 if (transfer != null) return;
                 try { transfer = new BrowserTransfer(directory, browser, Environment.TickCount64); }
-                catch (Exception) { Message("无法创建接收目录。请检查文件权限，或选择已有的 CSV。", true); return; }
+                catch (Exception) { Message("无法创建 EFS 加密接收目录。请检查 Windows 版本、文件系统和权限。未复制接收路径。", true); return; }
                 string destPath = transfer.Destination;
-                note.Text = "在 5 分钟内将接收路径粘贴到「另存为」文件名栏，确认路径后再保存。读取后将尝试删除临时 CSV。";
+                note.Text = "请在 5 分钟内直接另存到此 EFS 加密目录。不要从别处移动文件。读取后将尝试删除临时 CSV。";
                 stepHost.Content = StepBar(2);
                 existing.Children.Clear();
                 actions.Children.Clear();
@@ -317,6 +317,7 @@ public partial class Shell
         }
 
         static string ImportError(Exception ex) => (ex as InvalidDataException)?.Message switch {
+            "TRANSFER_UNPROTECTED" => "文件未继承 EFS 加密，已停止导入。请检查原保存位置，明文可能仍有残留。",
             "INPUT_SIZE" => "文件超过 2 MiB，请分批导入。",
             "FIELD_SIZE" or "ROW_LIMIT" or "VAULT_CAPACITY" => "每个字段最多 16,384 个字符，个人库最多保存 10,000 条。",
             "HEADER" or "COLUMN_COUNT" or "CSV_SYNTAX" => "CSV 表头、列数或引号有误，请从浏览器重新导出。",
@@ -332,7 +333,7 @@ public partial class Shell
             try
             {
                 var target = store!;
-                var plan = await Task.Run(() => BrowserImport.Preview(bytes, source, target.Rows));
+                var plan = await Task.Run(() => target.PreviewImport(bytes, source));
                 if (!Current) return;
                 if (foreground()) Review(plan, selection);
                 else

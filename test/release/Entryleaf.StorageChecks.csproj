@@ -14,6 +14,7 @@
     <Compile Include="../../src/Personal/BrowserTransfer.cs" />
     <Compile Include="../../src/Personal/TransferRecovery.cs" />
     <Compile Include="../../src/Personal/PersonalVault.cs" />
+    <Compile Include="../../src/Personal/SessionKeys.cs" />
     <Compile Include="../../src/Personal/PersonalBackup.cs" />
     <Compile Include="../../src/Personal/VaultFields.cs" />
   </ItemGroup>

@@ -70,11 +70,38 @@ internal static class VaultFields
         internal BrowserCredential Read(Product? source = null) =>
             new(Text(), Text(), Text(), Text(), Text(), source ?? (Product)Number());
 
-        internal RevealedSecret Reveal()
+        internal string Username()
         {
             Field(); // name
             Field(); // URL
-            return new(Text(), Text(), Text());
+            return Text();
+        }
+
+        // WPF needs one string for the visible text. Do not also allocate a password,
+        // a note and intermediate concatenations or send them through a pooled builder.
+        internal string Reveal()
+        {
+            Field(); // name
+            Field(); // URL
+            const string user = "用户名    ", password = "\n密码    ", note = "\n备注    ";
+            var fields = this;
+            int length = user.Length + Utf8.GetCharCount(Field()) + password.Length + Utf8.GetCharCount(Field());
+            var last = Field();
+            if (!last.IsEmpty) length += note.Length + Utf8.GetCharCount(last);
+            return string.Create(length, fields, static (output, reader) =>
+            {
+                static void Append(ref Span<char> target, string label, ReadOnlySpan<byte> value)
+                {
+                    label.AsSpan().CopyTo(target);
+                    target = target[label.Length..];
+                    int written = Utf8.GetChars(value, target);
+                    target = target[written..];
+                }
+                Append(ref output, user, reader.Field());
+                Append(ref output, password, reader.Field());
+                var value = reader.Field();
+                if (!value.IsEmpty) Append(ref output, note, value);
+            });
         }
 
         internal bool Matches(string term, Span<char> scratch)

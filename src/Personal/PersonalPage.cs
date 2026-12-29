@@ -290,12 +290,15 @@ public partial class Shell
 
         static byte[] PasswordBytes(System.Security.SecureString password)
         {
-            char[] characters = new char[password.Length];
+            char[] characters = GC.AllocateArray<char>(password.Length, pinned: true);
             var ptr = Marshal.SecureStringToGlobalAllocUnicode(password);
             try
             {
                 Marshal.Copy(ptr, characters, 0, characters.Length);
-                return new UTF8Encoding(false, true).GetBytes(characters);
+                var encoding = new UTF8Encoding(false, true);
+                var bytes = GC.AllocateArray<byte>(encoding.GetByteCount(characters), pinned: true);
+                try { encoding.GetBytes(characters, bytes); return bytes; }
+                catch { CryptographicOperations.ZeroMemory(bytes); throw; }
             }
             finally { Array.Clear(characters); Marshal.ZeroFreeGlobalAllocUnicode(ptr); }
         }

@@ -11,7 +11,6 @@ namespace Entryleaf;
 internal sealed class PersonalVaultChangedException() : IOException("PERSONAL_VAULT_CHANGED") { }
 
 internal sealed record VaultListing(int Index, string Origin, string Masked, WindowsBrowserSources.Product Source);
-internal sealed record RevealedSecret(string Username, string Password, string Note);
 
 internal sealed partial class PersonalVault : IDisposable
 {
@@ -24,10 +23,10 @@ internal sealed partial class PersonalVault : IDisposable
 
     // Format v1 fixes the KDF parameters. Never take a work factor from an untrusted file.
     static ReadOnlySpan<byte> Signature => "ENTRYPV1"u8;
-    readonly object gate = new();
+    // Hold the key owner for the entire operation, including calls that consume its spans.
+    readonly SessionKeys gate;
     readonly string directory, path;
-    readonly byte[] salt, entropy;
-    readonly byte[] memoryKey = RandomNumberGenerator.GetBytes(32);
+    readonly byte[] salt;
     byte[] revision = [];
     SealedRecord[] sealedRows = [];
     bool closed;
@@ -57,11 +56,17 @@ internal sealed partial class PersonalVault : IDisposable
         this.directory = directory;
         path = Path.Combine(directory, FileName);
         this.salt = salt;
-        entropy = MasterEntropy(passphrase, salt);
+        gate = new SessionKeys();
+        try
+        {
+            RandomNumberGenerator.Fill(gate.MemoryKey);
+            MasterEntropy(passphrase, salt, gate.Entropy);
+        }
+        catch { gate.Dispose(); throw; }
     }
 
-    static byte[] MasterEntropy(byte[] passphrase, byte[] salt) =>
-        Rfc2898DeriveBytes.Pbkdf2(passphrase, salt, 600_000, HashAlgorithmName.SHA256, 32);
+    static void MasterEntropy(byte[] passphrase, byte[] salt, Span<byte> destination) =>
+        Rfc2898DeriveBytes.Pbkdf2(passphrase, salt, destination, 600_000, HashAlgorithmName.SHA256);
 
     static void CheckNewMaster(byte[] next)
     {
@@ -71,10 +76,11 @@ internal sealed partial class PersonalVault : IDisposable
     void ConfirmMaster(byte[] current)
     {
         if (current.Length is < 12 or > 1024) throw Unavailable();
-        byte[] candidate = MasterEntropy(current, salt);
+        Span<byte> candidate = stackalloc byte[32];
         try
         {
-            if (!CryptographicOperations.FixedTimeEquals(candidate, entropy)) throw Unavailable();
+            MasterEntropy(current, salt, candidate);
+            if (!CryptographicOperations.FixedTimeEquals(candidate, gate.Entropy)) throw Unavailable();
         }
         finally { CryptographicOperations.ZeroMemory(candidate); }
     }
@@ -232,7 +238,7 @@ internal sealed partial class PersonalVault : IDisposable
             var matches = new List<VaultListing>();
             byte[]? plain = null;
             char[]? text = null;
-            using var aes = new AesGcm(memoryKey, TagBytes);
+            using var aes = new AesGcm(gate.MemoryKey, TagBytes);
             try
             {
                 foreach (var row in sealedRows)
@@ -240,8 +246,8 @@ internal sealed partial class PersonalVault : IDisposable
                     if (!row.Listing.Origin.Contains(term, StringComparison.OrdinalIgnoreCase))
                     {
                         // Reuse bounded scratch space for this search only. No plaintext index.
-                        plain ??= new byte[sealedRows.Max(r => r.Length)];
-                        text ??= new char[Math.Min(plain.Length, Csv.MaxField)];
+                        plain ??= GC.AllocateArray<byte>(sealedRows.Max(r => r.Length), pinned: true);
+                        text ??= GC.AllocateArray<char>(Math.Min(plain.Length, Csv.MaxField), pinned: true);
                         if (!row.Decrypt(aes, plain).Matches(term, text)) continue;
                     }
                     matches.Add(row.Listing);
@@ -256,15 +262,15 @@ internal sealed partial class PersonalVault : IDisposable
         }
     }
 
-    internal RevealedSecret Reveal(int index)
+    internal string Reveal(int index)
     {
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(closed, this);
             if (index < 0 || index >= sealedRows.Length) throw new ArgumentOutOfRangeException(nameof(index));
-            using var aes = new AesGcm(memoryKey, TagBytes);
+            using var aes = new AesGcm(gate.MemoryKey, TagBytes);
             var row = sealedRows[index];
-            var plain = new byte[row.Length];
+            var plain = GC.AllocateArray<byte>(row.Length, pinned: true);
             try { return row.Decrypt(aes, plain).Reveal(); }
             finally { CryptographicOperations.ZeroMemory(plain); }
         }
@@ -278,22 +284,27 @@ internal sealed partial class PersonalVault : IDisposable
             lock (gate)
             {
                 ObjectDisposedException.ThrowIf(closed, this);
-                if (sealedRows.Length == 0) return [];
-                var result = new BrowserCredential[sealedRows.Length];
-                using var aes = new AesGcm(memoryKey, TagBytes);
-                var plain = new byte[sealedRows.Max(row => row.Length)];
-                try
-                {
-                    for (int i = 0; i < sealedRows.Length; i++)
-                    {
-                        var row = sealedRows[i];
-                        result[i] = row.Decrypt(aes, plain).Read(row.Listing.Source);
-                    }
-                    return result;
-                }
-                finally { CryptographicOperations.ZeroMemory(plain); }
+                return ReadRows(sealedRows);
             }
         }
+    }
+
+    BrowserCredential[] ReadRows(SealedRecord[] records)
+    {
+        if (records.Length == 0) return [];
+        var result = new BrowserCredential[records.Length];
+        using var aes = new AesGcm(gate.MemoryKey, TagBytes);
+        var plain = GC.AllocateArray<byte>(records.Max(row => row.Length), pinned: true);
+        try
+        {
+            for (int i = 0; i < records.Length; i++)
+            {
+                var row = records[i];
+                result[i] = row.Decrypt(aes, plain).Read(row.Listing.Source);
+            }
+            return result;
+        }
+        finally { CryptographicOperations.ZeroMemory(plain); }
     }
 
     internal void Save(BrowserCredential[] rows)
@@ -344,8 +355,7 @@ internal sealed partial class PersonalVault : IDisposable
         lock (gate)
         {
             closed = true;
-            CryptographicOperations.ZeroMemory(entropy);
-            CryptographicOperations.ZeroMemory(memoryKey);
+            gate.Dispose();
             foreach (var r in sealedRows) r.Clear();
             sealedRows = [];
         }
@@ -356,7 +366,7 @@ internal sealed partial class PersonalVault : IDisposable
         var next = new SealedRecord[items.Length];
         try
         {
-            using var aes = new AesGcm(memoryKey, TagBytes);
+            using var aes = new AesGcm(gate.MemoryKey, TagBytes);
             for (int i = 0; i < items.Length; i++)
             {
                 next[i] = SealRecord(aes, items[i], i);
@@ -373,7 +383,7 @@ internal sealed partial class PersonalVault : IDisposable
 
     static SealedRecord SealRecord(AesGcm aes, BrowserCredential item, int index)
     {
-        byte[] plain = new byte[VaultFields.Size(item)];
+        byte[] plain = GC.AllocateArray<byte>(VaultFields.Size(item), pinned: true);
         byte[] nonce = RandomNumberGenerator.GetBytes(NonceBytes);
         byte[] cipher = new byte[plain.Length];
         byte[] tag = new byte[TagBytes];
@@ -515,18 +525,18 @@ internal sealed partial class PersonalVault : IDisposable
 
     byte[] Seal(BrowserCredential[] items)
     {
-        byte[] plain = new byte[ValidateAndMeasure(items)];
+        byte[] plain = GC.AllocateArray<byte>(ValidateAndMeasure(items), pinned: true);
         try
         {
             WritePlain(plain, items);
-            return ProtectedData.Protect(plain, entropy, DataProtectionScope.CurrentUser);
+            return ProtectedData.Protect(plain, DataProtectionScope.CurrentUser, optionalEntropy: gate.Entropy);
         }
         finally { CryptographicOperations.ZeroMemory(plain); }
     }
 
     BrowserCredential[] Unseal(byte[] cipher)
     {
-        byte[] plain = ProtectedData.Unprotect(cipher, entropy, DataProtectionScope.CurrentUser);
+        byte[] plain = ProtectedData.Unprotect(cipher, DataProtectionScope.CurrentUser, optionalEntropy: gate.Entropy);
         try { return ReadPlain(plain); }
         finally { CryptographicOperations.ZeroMemory(plain); }
     }

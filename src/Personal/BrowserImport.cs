@@ -15,6 +15,7 @@ internal sealed class BrowserImport
     // Keep the plan independent of callers mutating input or preview arrays.
     internal BrowserCredential[] Added => added.ToArray();
     internal BrowserCredential[] Conflicts => conflicts.Select(c => c.Incoming).ToArray();
+    internal int[] ConflictTargets => conflicts.Select(c => c.Target).ToArray();
     internal int Duplicates { get; }
     internal int Skipped { get; }
     internal int Ambiguous { get; }
@@ -104,16 +105,21 @@ internal sealed class BrowserImport
         }
     }
 
-    internal BrowserCredential[] Merge(IReadOnlySet<int> replacements)
+    internal BrowserCredential[] Merge(IReadOnlySet<int> replacements) =>
+        Merge(original, added, Conflicts, ConflictTargets, replacements);
+
+    // The interactive review merges sealed records. Keep its decisions and capacity checks
+    // identical to the parser without retaining the plaintext parser while waiting for a click.
+    internal static T[] Merge<T>(T[] existing, IReadOnlyList<T> additions, T[] incoming,
+        int[] targets, IReadOnlySet<int> replacements)
     {
-        if (original.Length + added.Count > Csv.MaxRows) throw new InvalidDataException("VAULT_CAPACITY");
+        if (existing.Length + additions.Count > Csv.MaxRows) throw new InvalidDataException("VAULT_CAPACITY");
         if (replacements == null) throw new InvalidDataException("REPLACEMENT_INDEX");
-        BrowserCredential[] result = [.. original, .. added];
+        T[] result = [.. existing, .. additions];
         foreach (int index in replacements)
         {
-            if (index < 0 || index >= conflicts.Count) throw new InvalidDataException("REPLACEMENT_INDEX");
-            var (target, item) = conflicts[index];
-            result[target] = item;
+            if ((uint)index >= incoming.Length) throw new InvalidDataException("REPLACEMENT_INDEX");
+            result[targets[index]] = incoming[index];
         }
         return result;
     }
