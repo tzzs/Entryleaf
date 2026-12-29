@@ -145,22 +145,41 @@ function Write-SetupFileSummary([IO.FileInfo]$File, [string]$Phase) {
 }
 
 # A hard stop can leave a preallocated Inno write in the installation root.
-# Recognize only a byte-for-byte prefix of a package file followed by zeroes.
-# Setup must not delete a partial file on this heuristic. The test records its
-# identity at the interruption so it cannot excuse new files after repair.
+# Setup must not delete a partial file on a heuristic. Only the disposable test
+# can compare the before/after inventory, installer log and time of interruption.
+# Remember the inspected bytes so this can never excuse a new file after repair.
 $fragments = @{}
-function Record-InterruptedWrites {
+function Record-InterruptedWrites([string[]]$Before, [string]$LogPath, [datetime]$Started, [datetime]$Stopped) {
     $payload = Get-ChildItem -LiteralPath $app -File -Force | Where-Object Extension -ne '.pdb'
+    $last = Select-String -LiteralPath $LogPath -Pattern 'Dest filename: (.+)$' | Select-Object -Last 1
+    $destination = if ($last) { $last.Matches[0].Groups[1].Value } else { '' }
+    $preallocated = $false
     foreach ($file in Get-ChildItem -LiteralPath $target -File -Force -Filter 'is-*.tmp') {
         # Never refresh an earlier fingerprint. Each repair must preserve it.
-        if ($fragments.ContainsKey($file.FullName)) { continue }
+        if ($fragments.ContainsKey($file.FullName) -or $file.FullName -in $Before) { continue }
         if ($file.FullName -ne $unrelated) { Write-SetupFileSummary $file 'interrupted' }
         if ($file.Name -cnotmatch '^is-[A-Z0-9]{10}\.tmp$' -or $file.FullName -eq $unrelated -or
             ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Length -gt 32MB) { continue }
         $bytes = [IO.File]::ReadAllBytes($file.FullName)
         $used = $bytes.Length
         while ($used -and !$bytes[$used-1]) { $used-- }
-        if (!$used) { Write-Host "Interrupted write has no nonzero bytes (length $($file.Length))" }
+        if (!$used) {
+            # Before the first decompressed block, Inno has already allocated
+            # the full file. There is no prefix to identify, so require the
+            # exact active package entry and a newly created, nonempty file.
+            if ($bytes.Length -lt 4096 -or $file.CreationTimeUtc -lt $Started -or
+                $file.CreationTimeUtc -gt $Stopped -or $file.LinkType) { continue }
+            $active = @($payload | Where-Object {
+                $_.Length -eq $bytes.Length -and (Join-Path $target $_.Name) -ieq $destination
+            })
+            if ($active.Count -ne 1) { continue }
+            if ($preallocated) { throw 'Multiple preallocations for one interrupted file' }
+            $preallocated = $true
+            $fragments[$file.FullName] = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+            Write-Host "Verified new all-zero preallocation of $($active[0].Name) at interruption ($used nonzero bytes, length $($bytes.Length))"
+            continue
+        }
+        # For partial data require an exact package prefix and only zeroes after it.
         if ($used -lt 4096 -or $used -eq $bytes.Length) { continue }
         foreach ($source in $payload) {
             if ($source.Length -ne $bytes.Length) { continue }
@@ -168,12 +187,44 @@ function Record-InterruptedWrites {
             if ([Linq.Enumerable]::SequenceEqual($expected, $bytes)) { continue }
             [Array]::Clear($expected, $used, $expected.Length - $used)
             if ([Linq.Enumerable]::SequenceEqual($expected, $bytes)) {
-                $fragments[$file.FullName] = (Get-FileHash -LiteralPath $file.FullName).Hash
+                $fragments[$file.FullName] = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
                 Write-Host "Interrupted temporary write of $($source.Name), $used bytes before zero padding"
                 break
             }
         }
     }
+}
+
+# The window between preallocation and the first block is too short to hit
+# reliably by timing a real interruption. Exercise it separately with a fixture.
+function Test-PreallocationCheck {
+    $target = (New-Item -ItemType Directory -Path (Join-Path $root 'preallocation-check')).FullName
+    $fragments = @{}
+    $unrelated = Join-Path $target 'is-QA12345678.tmp'
+    $temp = Join-Path $target 'is-QA12345679.tmp'
+    $log = Join-Path $root 'preallocation-check.log'
+    $data = [byte[]]::new((Get-Item -LiteralPath "$app\Entryleaf.dll").Length)
+    [IO.File]::WriteAllBytes($temp, $data)
+    $created = (Get-Item -LiteralPath $temp).CreationTimeUtc
+    $start = $created.AddSeconds(-1)
+    $end = $created.AddSeconds(1)
+    $line = "Dest filename: $target\Entryleaf.dll"
+    [IO.File]::WriteAllLines($log, @($line, "Dest filename: $target\other.bin"))
+    Record-InterruptedWrites @() $log $start $end
+    [IO.File]::WriteAllText($log, $line)
+    Record-InterruptedWrites @($temp) $log $start $end
+    Record-InterruptedWrites @() $log $end $end.AddSeconds(1)
+    $data[0] = 1
+    [IO.File]::WriteAllBytes($temp, $data)
+    Record-InterruptedWrites @() $log $start $end
+    if ($fragments.Count) { throw 'Unrelated temporary file accepted' }
+    $data[0] = 0
+    [IO.File]::WriteAllBytes($temp, $data)
+    Record-InterruptedWrites @() $log $start $end
+    if ($fragments.Count -ne 1 -or $fragments[$temp] -cne (Get-FileHash -LiteralPath $temp).Hash) {
+        throw 'Failed to recognize the controlled preallocation'
+    }
+    Write-Host 'PASS | synthetic preallocation, wrong target, existing file, wrong time and altered bytes'
 }
 
 function Stop-TestUpgrade([int]$Round, [int]$DelayMs) {
@@ -182,8 +233,12 @@ function Stop-TestUpgrade([int]$Round, [int]$DelayMs) {
     if (!$Hosted) { throw 'Requires a disposable installer test VM' }
     $name = "Entryleaf-$new-win-x64-setup"
     $nextHash = (Get-FileHash -LiteralPath "$app\Entryleaf.dll").Hash
+    $logPath = Join-Path $root "interrupt-$Round.log"
+    if (Test-Path -LiteralPath $logPath) { throw 'Interruption log already exists' }
     $argsForSetup = @('/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/NORESTART',
-        '/NOICONS', '/NOCLOSEAPPLICATIONS', '/NORESTARTAPPLICATIONS', "/DIR=""$target""", "/LOG=""$root\interrupt-$Round.log""")
+        '/NOICONS', '/NOCLOSEAPPLICATIONS', '/NORESTARTAPPLICATIONS', "/DIR=""$target""", "/LOG=""$logPath""")
+    $before = @(Get-ChildItem -LiteralPath $target -File -Force -Filter 'is-*.tmp' | ForEach-Object FullName)
+    $started = [datetime]::UtcNow
     $parent = Start-Process -FilePath "$root\$name.exe" -ArgumentList $argsForSetup -WindowStyle Hidden -PassThru
     $child = $null
     try {
@@ -214,7 +269,7 @@ function Stop-TestUpgrade([int]$Round, [int]$DelayMs) {
                 $child.Kill()
                 if (!$child.WaitForExit(20000) -or !$parent.WaitForExit(30000) -or
                     (Test-Path -LiteralPath "$target\Entryleaf.exe")) { throw 'An interrupted installation is launchable' }
-                Record-InterruptedWrites
+                Record-InterruptedWrites $before $logPath $started ([datetime]::UtcNow)
                 Write-Host 'PASS | interrupted during replacement, launcher withheld'
                 return
             }
@@ -239,7 +294,9 @@ function Assert-InstalledPayload([string]$Source, [string]$Step, [string]$Symbol
     $files = @(Get-ChildItem -LiteralPath $target -Recurse -File -Force)
     if ($Hosted) {
         foreach ($path in $fragments.Keys) {
-            if ((Get-FileHash -LiteralPath $path).Hash -cne $fragments[$path]) {
+            $fragment = Get-Item -LiteralPath $path -Force
+            if ($fragment.LinkType -or ($fragment.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                (Get-FileHash -LiteralPath $path).Hash -cne $fragments[$path]) {
                 throw "Interrupted write changed after $Step"
             }
         }
@@ -280,6 +337,7 @@ function Assert-InstalledPayload([string]$Source, [string]$Step, [string]$Symbol
     Write-Host "PASS | $Step ($($expected.Count) files verified)"
 }
 
+if ($Hosted) { Test-PreallocationCheck }
 Invoke-InstallerCheck $old 'install'
 if ($Hosted) {
     dotnet $probe installer-fixture prepare $fixture
