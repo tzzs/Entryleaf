@@ -12,14 +12,14 @@ public partial class Shell
 {
     sealed partial class PersonalPage
     {
-        void Home(string message = "", Product? justImported = null, string? cleanupCandidate = null)
+        void Home(string message = "", Product? justImported = null, SelectedExport? cleanupCandidate = null)
         {
             acceptingDrop = false;
             var listings = store!.Listings;
             ShowPage($"已保存 {listings.Length} 个账号", "离开此页时会锁定个人库。导入不会更改浏览器中的密码。");
             Message(message);
 
-            if (!string.IsNullOrEmpty(cleanupCandidate))
+            if (cleanupCandidate != null)
             {
                 var cleanBox = new Border {
                     CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(1),
@@ -27,14 +27,16 @@ public partial class Shell
                 };
                 cleanBox.SetResourceReference(Border.BackgroundProperty, "DangerSoft");
                 cleanBox.SetResourceReference(Border.BorderBrushProperty, "DangerBorder");
-                var delete = ActionButton("删除明文 CSV", "DeleteImportedCsv", () => {
-                    bool removed = BrowserTransfer.TryDeleteSelected(cleanupCandidate);
-                    cleanBox.Visibility = Visibility.Collapsed;
-                    Message(removed ? "已删除刚才导入的明文 CSV 文件。" : "未能删除原文件（可能已被移动或正在占用），请自行检查并清理。", !removed);
+                var delete = ActionButton("覆盖并删除 CSV", "DeleteImportedCsv", () => {
+                    bool removed = cleanupCandidate.TryDelete(out bool overwritten);
+                    if (removed) cleanBox.Visibility = Visibility.Collapsed;
+                    Message(!removed ? "未删除 CSV。请检查文件是否被移动、修改、占用或禁止写入。"
+                        : overwritten ? "已覆盖并请求删除该 CSV。旧数据块或其他副本仍可能保留明文。"
+                        : "已请求删除 CSV，但无法确认覆盖完成。请检查原位置，明文可能仍有残留。", !overwritten);
                 });
                 delete.SetResourceReference(Control.ForegroundProperty, "Danger");
                 delete.SetResourceReference(Control.BorderBrushProperty, "DangerBorder");
-                cleanBox.Child = ToolRow("清理刚才导入的明文 CSV", "密码已安全加密入库，建议立即删除原明文文件。",
+                cleanBox.Child = ToolRow("清理刚才导入的明文 CSV", "请先核对记录。将尝试覆盖并删除未变化的原文件，无法保证物理擦除。",
                     delete, "Danger");
                 content.Children.Add(cleanBox);
             }
@@ -58,6 +60,10 @@ public partial class Shell
             }
 
             owner.BrowserAvailability(content, browser => { if (!working && Active) Offer(browser); });
+            var controls = new WrapPanel();
+            if (listings.Length > 0) controls.Children.Add(ActionButton("创建加密备份…", "BackupPersonal", BackupPage));
+            controls.Children.Add(ActionButton("更改主密码…", "ChangeMaster", ChangeMasterPage));
+            content.Children.Add(controls);
             if (listings.Length == 0) return;
             ToolHeading(content, "按网站或用户名查找");
             var query = new TextBox { MaxLength = 128, IsUndoEnabled = false, Padding = new Thickness(12, 0, 12, 0),
@@ -83,10 +89,9 @@ public partial class Shell
         void DisplayRow(Panel panel, VaultListing item, int index)
         {
             var details = new ProtectedTextBlock {
-                Text = "", FontSize = 13.5, TextWrapping = TextWrapping.Wrap,
-                FontFamily = new FontFamily("Cascadia Mono, Consolas"), LineHeight = 22
+                FontSize = 13.5, FontFamily = new FontFamily("Cascadia Mono, Consolas")
             };
-            details.SetResourceReference(TextBlock.ForegroundProperty, "Ink");
+            details.SetResourceReference(Control.ForegroundProperty, "Ink");
             AutomationProperties.SetAutomationId(details, "SecretDisplay" + index);
             var detailsCard = new Border {
                 Child = details, Visibility = Visibility.Collapsed, CornerRadius = new CornerRadius(10),
@@ -106,13 +111,17 @@ public partial class Shell
                 bool visible = detailsCard.IsVisible;
                 Conceal();
                 if (visible) return;
-                var secret = store!.Reveal(item.Index);
-                details.Text = $"用户名    {secret.Username}\n密码    {secret.Password}" + (secret.Note.Length > 0 ? "\n备注    " + secret.Note : "");
+                try { details.Show(store!.Reveal(item.Index)); }
+                catch (System.Security.Cryptography.CryptographicException)
+                {
+                    Message("无法安全显示凭据，请稍后再试。", true);
+                    return;
+                }
                 detailsCard.Visibility = Visibility.Visible;
                 show.Content = "隐藏";
                 AutomationProperties.SetName(show, "隐藏账号和密码");
                 hide = () => {
-                    details.Text = "";
+                    details.Clear();
                     detailsCard.Visibility = Visibility.Collapsed;
                     show.Content = "显示 15 秒";
                     AutomationProperties.SetName(show, "显示账号和密码 15 秒");

@@ -72,14 +72,32 @@ public partial class Shell
             foreach(var value in new object?[]{ null,14,"","1.2","0.1.1.1","1.2.3.4\n","1.2.3.4x","%VAR%","1.1.1.8888888888888" })
                 Require(WindowsBrowserSources.Parse(Product.Chrome,"Google LLC",value)==null, "malformed version");
             Require(WindowsBrowserSources.Parse(Product.Edge,"Google LLC","159.0.8154.113")==null,"publisher");
+            using (var unsigned = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "Entryleaf.deps.json")))
+                Require(!BrowserPublisher.Verify(unsigned, "Microsoft Corporation"), "unsigned browser refused");
             foreach(var browser in Enum.GetValues<Product>())
             {
                 var status=WindowsBrowserSources.Inspect(browser);
-                var settings=WindowsBrowserSources.SettingsPage(browser);
+                System.Diagnostics.ProcessStartInfo? settings=null;
+                bool verified=WindowsBrowserSources.WithSettingsPage(browser, info => settings=info);
+                Require(verified == (settings != null), "only signed browsers reach the launch callback");
+                Require(!verified || status.State != WindowsBrowserSources.Discovery.NotFound,
+                    "verified browser cannot be reported missing when the named uninstall key is absent");
+                if (status.State == WindowsBrowserSources.Discovery.VerifiedFile)
+                {
+                    Require(settings != null && status.Version != null &&
+                        status.Version.ToString() == System.Diagnostics.FileVersionInfo.GetVersionInfo(settings.FileName).FileVersion,
+                        "installed version comes from the publisher-verified launch target");
+                }
                 string target=browser==Product.Chrome ? "chrome://password-manager/settings" : "edge://settings/autofill/passwords";
                 Require(settings==null || (!settings.UseShellExecute && Path.IsPathFullyQualified(settings.FileName) &&
                     settings.ArgumentList.SequenceEqual([target])),"only a fixed browser settings page can open");
-                Note($"{browser} | {status.State} | {status.Version} | launcher found={settings!=null}");
+                if (settings != null)
+                {
+                    using var executable = File.OpenRead(settings.FileName);
+                    string other = browser == Product.Chrome ? "Microsoft Corporation" : "Google LLC";
+                    Require(!BrowserPublisher.Verify(executable, other), "wrong browser publisher refused");
+                }
+                Note($"{browser} | {status.State} | {status.Version} | verified launcher={verified}");
             }
             foreach (int theme in new[]{1,2,3})
             {

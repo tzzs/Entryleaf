@@ -8,6 +8,8 @@ public partial class Shell
 {
     static Visibility Show(bool condition) => condition ? Visibility.Visible : Visibility.Collapsed;
 
+    void SyncGateMessage() => GateMessage.Text = locked ? (Status.Text + " " + cleanupWarning).Trim() : "";
+
     void SyncControls()
     {
         bool persistent = disk!=null;
@@ -42,7 +44,7 @@ public partial class Shell
         SyncSite(persistent,reviewing || deciding);
         if (managing) SyncManager();
         else if (locked && !recovery) Heading.Text="本机密码库";
-        GateMessage.Text=locked ? (Status.Text + " " + cleanupWarning).Trim() : "";
+        SyncGateMessage();
         Recover.Visibility=Show(recovery);
         Choose.Visibility=Show(!persistent && !reviewing);
         BrowserActions.Visibility=Show(persistent && !reviewing);

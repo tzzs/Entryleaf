@@ -4,9 +4,8 @@ using Product = Entryleaf.WindowsBrowserSources.Product;
 
 namespace Entryleaf;
 
-// An export destination for one visible import session. No directory enumeration,
-// profile access or monitoring of the user's Downloads folder.
-internal sealed class BrowserTransfer : IDisposable
+// An export destination for one visible import session.
+internal sealed partial class BrowserTransfer : IDisposable
 {
     readonly string directory;
     readonly long deadline;
@@ -20,12 +19,29 @@ internal sealed class BrowserTransfer : IDisposable
     {
         if (!Enum.IsDefined(source)) throw new ArgumentOutOfRangeException(nameof(source));
         LocalPath.Check(vaultDirectory);
+        if (!ProcessHardening.IsDirectoryHardened(vaultDirectory)) throw new IOException();
         directory = Path.Combine(vaultDirectory, "transfer-" + Guid.NewGuid().ToString("N"));
         if (Path.Exists(directory)) throw new IOException();
-        Directory.CreateDirectory(directory);
-        LocalPath.Check(directory);
-        ProcessHardening.HardenDirectory(directory);
-        Destination = Path.Combine(directory, source + ".csv");
+        ProcessHardening.CreateHardenedDirectory(directory);
+        try
+        {
+            LocalPath.Check(directory);
+            // Apply EFS to the empty, private folder BEFORE the browser can create a file.
+            // Encrypting or deleting a completed CSV can leave its earlier blocks readable.
+            File.Encrypt(directory);
+            LocalPath.Check(directory);
+            if (!File.GetAttributes(directory).HasFlag(FileAttributes.Encrypted) ||
+                !ProcessHardening.IsDirectoryHardened(directory)) throw new IOException();
+            Destination = Path.Combine(directory, source + ".csv");
+            lease = CreateReceipt(directory, Destination);
+        }
+        catch
+        {
+            try { Directory.Delete(directory, recursive: false); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            throw;
+        }
         deadline = now + 300_000;
     }
 
@@ -53,26 +69,24 @@ internal sealed class BrowserTransfer : IDisposable
             }
             if (now - unchangedSince < 600) return null;
             stream = new FileStream(Destination, FileMode.Open, FileAccess.Read,
-                FileShare.None, 4096, FileOptions.DeleteOnClose);
+                FileShare.None, 1, FileOptions.DeleteOnClose);
         }
         catch (FileNotFoundException) { previous = null; return null; }
         catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 33) { return null; }
         // Only consume the request once this process actually owns the file.
-        try { using (stream) return Csv.Read(stream); }
-        finally { Dispose(); }
-    }
-
-    // Only invoked when the user explicitly clicks the post-import cleanup button.
-    internal static bool TryDeleteSelected(string path)
-    {
         try
         {
-            Csv.ValidateSelectedPath(path);
-            if (!File.Exists(path)) return false;
-            File.Delete(path);
-            return !File.Exists(path);
+            using (stream)
+            {
+                // A file renamed into the folder may not have inherited its encryption.
+                // Check the exclusive handle used to read it, not an earlier path observation.
+                var flags = File.GetAttributes(stream.SafeFileHandle);
+                if ((flags & (FileAttributes.Encrypted | FileAttributes.Offline | FileAttributes.ReparsePoint))
+                    != FileAttributes.Encrypted) throw new InvalidDataException("TRANSFER_UNPROTECTED");
+                return Csv.Read(stream);
+            }
         }
-        catch (Exception) { return false; }
+        finally { Dispose(); }
     }
 
     public void Dispose()
@@ -81,13 +95,8 @@ internal sealed class BrowserTransfer : IDisposable
         closed = true;
         try
         {
-            LocalPath.Check(directory);
-            if (File.Exists(Destination))
-            {
-                LocalPath.Check(Destination);
-                File.Delete(Destination);
-            }
-            Directory.Delete(directory, recursive: false);
+            using (lease) RemoveExport(Destination);
+            Finish(directory);
         }
         catch (Exception) { CleanupFailed = true; }
     }

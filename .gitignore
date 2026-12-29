@@ -3,9 +3,13 @@
 *.csv
 *.kdbx
 *.vault
+*.dpapi
+*.elbackup
+*.elbackup.tmp
 personal.lock
 personal-*.tmp
 transfer-*/
+transfer-*.pending
 *.log
 .env*
 /bin/

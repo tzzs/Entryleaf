@@ -14,7 +14,7 @@ internal static class VaultFields
 
     internal static int Size(BrowserCredential item) =>
         5 * sizeof(int) + Utf8.GetByteCount(item.Name) + Utf8.GetByteCount(item.Url) +
-        Utf8.GetByteCount(item.Username) + Utf8.GetByteCount(item.Password) + Utf8.GetByteCount(item.Note);
+        Utf8.GetByteCount(item.Username.Span) + Utf8.GetByteCount(item.Password.Span) + Utf8.GetByteCount(item.Note.Span);
 
     internal ref struct Writer(Span<byte> buffer)
     {
@@ -26,7 +26,7 @@ internal static class VaultFields
             remaining = remaining[sizeof(int)..];
         }
 
-        void Text(string value)
+        void Text(ReadOnlySpan<char> value)
         {
             int length = Utf8.GetBytes(value, remaining[sizeof(int)..]);
             Number(length);
@@ -37,9 +37,9 @@ internal static class VaultFields
         {
             Text(item.Name);
             Text(item.Url);
-            Text(item.Username);
-            Text(item.Password);
-            Text(item.Note);
+            Text(item.Username.Span);
+            Text(item.Password.Span);
+            Text(item.Note.Span);
         }
     }
 
@@ -67,14 +67,61 @@ internal static class VaultFields
 
         string Text() => Utf8.GetString(Field());
 
-        internal BrowserCredential Read(Product? source = null) =>
-            new(Text(), Text(), Text(), Text(), Text(), source ?? (Product)Number());
+        SecretField Secret(CredentialBuffers buffers)
+        {
+            var bytes = Field();
+            var chars = buffers.Reserve(Utf8.GetCharCount(bytes));
+            Utf8.GetChars(bytes, chars.Span);
+            return new SecretField(chars);
+        }
 
-        internal RevealedSecret Reveal()
+        internal BrowserCredential Read(CredentialBuffers buffers, Product? source = null) =>
+            new(Text(), Text(), Secret(buffers), Secret(buffers), Secret(buffers), source ?? (Product)Number());
+
+        static void Append(ref Span<char> target, string label, scoped ReadOnlySpan<byte> value)
+        {
+            label.AsSpan().CopyTo(target);
+            target = target[label.Length..];
+            int written = Utf8.GetChars(value, target);
+            target = target[written..];
+        }
+
+        internal LockedText Username(int index)
         {
             Field(); // name
             Field(); // URL
-            return new(Text(), Text(), Text());
+            string label = $"冲突 {index + 1} 的用户名    ";
+            var username = Field();
+            var text = new LockedText(label.Length + Utf8.GetCharCount(username));
+            try
+            {
+                var output = text.Span;
+                Append(ref output, label, username);
+                return text;
+            }
+            catch { text.Dispose(); throw; }
+        }
+
+        internal LockedText Reveal()
+        {
+            Field(); // name
+            Field(); // URL
+            const string user = "用户名    ", password = "\n密码    ", note = "\n备注    ";
+            var fields = this;
+            int length = user.Length + Utf8.GetCharCount(Field()) + password.Length + Utf8.GetCharCount(Field());
+            var last = Field();
+            if (!last.IsEmpty) length += note.Length + Utf8.GetCharCount(last);
+            var text = new LockedText(length);
+            try
+            {
+                var output = text.Span;
+                Append(ref output, user, fields.Field());
+                Append(ref output, password, fields.Field());
+                var value = fields.Field();
+                if (!value.IsEmpty) Append(ref output, note, value);
+                return text;
+            }
+            catch { text.Dispose(); throw; }
         }
 
         internal bool Matches(string term, Span<char> scratch)

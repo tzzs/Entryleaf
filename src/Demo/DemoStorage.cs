@@ -64,7 +64,8 @@ internal sealed class DemoStorage
     static bool ValidRevision(string? revision) =>
         revision != null && Regex.IsMatch(revision, @"\A[0-9a-fA-F]{64}\z");
 
-    readonly string directory;
+    readonly string? directory;
+    internal string DataDirectory => directory ?? throw new IOException("Demo storage unavailable");
     readonly string helper = Path.Combine(AppContext.BaseDirectory,"Entryleaf.Vault.exe");
 
     internal sealed record State(long Mask,string Revision,long Pins=0)
@@ -85,16 +86,46 @@ internal sealed class DemoStorage
     }
     internal DemoStorage(Guid? testId=null)
     {
-        directory=Path.Combine(AppContext.BaseDirectory,testId.HasValue ? $"flow-{testId:N}" : "demo-data");
+        if (testId is Guid id)
+        {
+            directory = Path.Combine(AppContext.BaseDirectory, $"flow-{id:N}");
+            return;
+        }
+        directory = UserDirectory(AppContext.BaseDirectory,
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
     }
-    internal bool Exists => File.Exists(Path.Combine(directory,"demo.kdbx"));
-    internal bool HasBackup => File.Exists(Path.Combine(directory,"backup.kdbx"));
+
+    internal static string? UserDirectory(string application, string local, string profile)
+    {
+        if (!Path.IsPathFullyQualified(local)) return null;
+        // Preserve an existing per-user installation. Never adopt shared state
+        // from Program Files or require write access to the installation.
+        if (Path.IsPathFullyQualified(profile) && Path.GetFullPath(application).StartsWith(
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(profile)) + Path.DirectorySeparatorChar,
+            StringComparison.OrdinalIgnoreCase))
+        {
+            string legacy = Path.Combine(application, "demo-data");
+            if (Directory.Exists(legacy)) return legacy;
+        }
+        return Path.Combine(local, "Entryleaf-Demo");
+    }
+
+    internal void PrepareDirectory()
+    {
+        LocalPath.Check(Path.GetDirectoryName(DataDirectory)!);
+        Directory.CreateDirectory(DataDirectory);
+        LocalPath.Check(DataDirectory);
+    }
+
+    internal bool Exists => directory != null && File.Exists(Path.Combine(directory,"demo.kdbx"));
+    internal bool HasBackup => directory != null && File.Exists(Path.Combine(directory,"backup.kdbx"));
 
     public bool Current(State snapshot, bool backup=false)
     {
         try
         {
-            var path=Path.Combine(directory,backup ? "backup.kdbx" : "demo.kdbx");
+            var path=Path.Combine(DataDirectory,backup ? "backup.kdbx" : "demo.kdbx");
             LocalPath.Check(path);
             using var f=File.OpenRead(path);
             return f.Length is >0 and <= 65536 && Convert.ToHexString(SHA256.HashData(f))
@@ -129,10 +160,9 @@ internal sealed class DemoStorage
         LocalPath.Check(helper);
         using var executable=File.OpenRead(helper);
         if (Convert.ToHexString(SHA256.HashData(executable))!=BuiltVault.SHA256) throw new IOException();
-        Directory.CreateDirectory(directory);
-        LocalPath.Check(directory);
+        PrepareDirectory();
         var start=new ProcessStartInfo(helper) {
-            WorkingDirectory=directory, UseShellExecute=false, CreateNoWindow=true,
+            WorkingDirectory=DataDirectory, UseShellExecute=false, CreateNoWindow=true,
             RedirectStandardOutput=true, RedirectStandardError=true
         };
         start.Environment.Remove("GODEBUG");

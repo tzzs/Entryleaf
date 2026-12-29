@@ -18,25 +18,39 @@ jobs:
   build-and-verify:
     name: Build & Verify (Windows x64)
     runs-on: windows-latest
+    outputs:
+      fixture: synthetic-recovery-${{ github.run_attempt }}
+      dpapi: ${{ steps.storage.outputs.dpapi }}
+      elbackup: ${{ steps.storage.outputs.elbackup }}
+      payload: ${{ steps.publish.outputs.payload }}
     defaults:
       run:
         shell: pwsh
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+        with:
+          persist-credentials: false
 
       - name: Setup .NET 10
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
-          dotnet-version: "10.0.x"
+          dotnet-version: "10.0.405"
+
+      - name: Select the audited SDK
+        run: dotnet new globaljson --sdk-version 10.0.405 --roll-forward disable
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
 
       - name: Cache Windows SDK & Go toolchain
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             obj/windows-sdk
@@ -61,15 +75,32 @@ jobs:
       - name: Restore & build Release
         run: |
           dotnet restore Entryleaf.csproj --source .\obj\windows-sdk --packages .\obj\local-packages
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet build Entryleaf.csproj -c Release --no-restore -p:UseSharedCompilation=false
 
       - name: Run Node parser tests
         run: npm test
 
+      - name: Exercise write interruption, local recovery and backup compatibility
+        id: storage
+        run: pwsh -NoProfile -File .\test\release\check-storage.ps1 -Produce
+
+      - name: Transfer only the generated encrypted control files
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: synthetic-recovery-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/entryleaf-transport/synthetic.dpapi
+            ${{ runner.temp }}/entryleaf-transport/synthetic.elbackup
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Run headless .NET import, layout & workflow checks
         run: |
           $dll = '.\bin\Release\Kdbx\net10.0-windows\Entryleaf.dll'
           dotnet $dll --test-import
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet $dll --check-personal-vault
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet $dll --check-desktop-workflow
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -79,21 +110,97 @@ jobs:
       - name: Run multi-process KDBX data checks
         run: |
           pwsh -NoProfile -File .\check-lifecycle.ps1 -DataOnly
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pwsh -NoProfile -File .\check-vault.ps1 -DataOnly
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pwsh -NoProfile -File .\check-vault.ps1 -Quoted -DataOnly
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pwsh -NoProfile -File .\check-vault.ps1 -Batch -DataOnly
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pwsh -NoProfile -File .\check-vault.ps1 -Management -DataOnly
 
+      - name: Restore and audit Windows publish dependencies
+        run: pwsh -NoProfile -File .\restore-publish.ps1
+
       - name: Smoke-test self-contained publish & Inno Setup installer
+        id: publish
         run: |
-          $sources = "https://api.nuget.org/v3/index.json;$((Resolve-Path .\obj\windows-sdk).Path)"
-          dotnet publish Entryleaf.csproj -c Release -r win-x64 --self-contained true `
-            -p:RestoreSources="$sources" -p:UseSharedCompilation=false -o .\bin\publish\win-x64
+          dotnet publish Entryleaf.csproj -c Release -r win-x64 --self-contained true --no-restore `
+            -p:UseSharedCompilation=false -p:CopyOutputSymbolsToPublishDirectory=false -o .\bin\publish\win-x64
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet .\bin\publish\win-x64\Entryleaf.dll --check-release-files
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $digest = .\.github\release\check-publish.ps1
+          $null = .\.github\release\check-publish.ps1 -Directory .\bin\publish\win-x64 -ExpectedSha256 $digest
+          "payload=$digest" >> $env:GITHUB_OUTPUT
+          pwsh -NoProfile -File .\.github\release\audit-go.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\.github\release\new-sbom.ps1 -Commit (git rev-parse HEAD)
+          pwsh -NoProfile -File .\test\release\check-artifacts.ps1 -ExpectedSha256 $digest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (!(Test-Path -LiteralPath $iscc)) { $iscc = (Get-Command ISCC.exe).Source }
           $args = @('/DAppVersion=0.0.0-ci', '/DSourceDir=..\bin\publish\win-x64', '/DOutputDir=..\dist')
           if (Test-Path (Join-Path (Split-Path $iscc) 'Languages\ChineseSimplified.isl')) { $args += '/DHasZhCN=1' }
           & $iscc @args .\installer\Entryleaf.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-ChildItem .\dist\*.exe | Select-Object Name, Length
+          $setup = Get-FileHash -LiteralPath .\dist\Entryleaf-0.0.0-ci-win-x64-setup.exe
+          pwsh -NoProfile -File .\test\release\check-installer.ps1 -Compiler $iscc -Hosted -PackageVersion 0.0.0-ci -SetupSha256 $setup.Hash
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "Tested checkout $(git rev-parse HEAD), unsigned payload SHA256 $digest" >> $env:GITHUB_STEP_SUMMARY
+
+  verify-recovery:
+    name: Restore and rebuild on a fresh Windows VM
+    needs: build-and-verify
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout the same source without a build cache
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: "10.0.405"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - run: dotnet new globaljson --sdk-version 10.0.405 --roll-forward disable
+      - run: pwsh -NoProfile -File .\verify-windows-sdk.ps1 -Prepare
+
+      - name: Download only the encrypted test controls
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.build-and-verify.outputs.fixture }}
+          path: ${{ runner.temp }}/entryleaf-transport
+
+      - name: Require portable recovery and reject the source account's local file
+        env:
+          DPAPI_HASH: ${{ needs.build-and-verify.outputs.dpapi }}
+          BACKUP_HASH: ${{ needs.build-and-verify.outputs.elbackup }}
+        run: pwsh -NoProfile -File .\test\release\check-storage.ps1 -Foreign
+
+      - name: Test writes on a new 96 MiB virtual NTFS disk
+        run: pwsh -NoProfile -File .\test\release\check-capacity.ps1
+
+      - run: pwsh -NoProfile -File .\test\kdbx\check.ps1 -Prepare
+      - run: pwsh -NoProfile -File .\restore-publish.ps1
+      - name: Compare every non-debug payload file on both machines
+        env:
+          EXPECTED_PAYLOAD: ${{ needs.build-and-verify.outputs.payload }}
+        run: |
+          dotnet publish Entryleaf.csproj -c Release -r win-x64 --self-contained true --no-restore -p:UseSharedCompilation=false -p:CopyOutputSymbolsToPublishDirectory=false -o .\bin\publish\win-x64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $null = .\.github\release\check-publish.ps1 -Directory .\bin\publish\win-x64 -ExpectedSha256 $env:EXPECTED_PAYLOAD
+          dotnet .\bin\publish\win-x64\Entryleaf.dll --check-release-files
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $digest = .\.github\release\check-publish.ps1
+          if ($digest -cnotmatch '^[0-9A-F]{64}$' -or $digest -cne $env:EXPECTED_PAYLOAD) { throw 'Independent rebuild mismatch' }
+          "Rebuilt checkout $(git rev-parse HEAD), matching unsigned payload SHA256 $digest" >> $env:GITHUB_STEP_SUMMARY

@@ -17,10 +17,9 @@ internal sealed record Preferences(int Version = 1, int Appearance = 0, bool Sug
         IdleMinutes is 1 or 5 or 15 or 30;
 }
 
-internal sealed class PreferenceStore(Guid? testId)
+internal sealed class PreferenceStore(DemoStorage storage)
 {
-    readonly string path = Path.Combine(AppContext.BaseDirectory,
-        testId is Guid id ? $"flow-{id:N}" : "demo-data", "appearance.v1.json");
+    string FilePath => Path.Combine(storage.DataDirectory, "appearance.v1.json");
     static readonly JsonSerializerOptions Options = new() {
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, MaxDepth = 2,
         AllowDuplicateProperties = false, IgnoreReadOnlyProperties = true
@@ -28,6 +27,7 @@ internal sealed class PreferenceStore(Guid? testId)
 
     internal Preferences Read()
     {
+        string path = FilePath;
         if (!File.Exists(path)) return new();
         LocalPath.Check(path);
         using var file = File.OpenRead(path);
@@ -41,13 +41,11 @@ internal sealed class PreferenceStore(Guid? testId)
     internal void Write(Preferences value)
     {
         if (!value.Valid) throw new InvalidDataException();
-        var directory = Path.GetDirectoryName(path)!;
-        LocalPath.Check(AppContext.BaseDirectory);
-        Directory.CreateDirectory(directory);
-        LocalPath.Check(directory);
+        storage.PrepareDirectory();
+        string path = FilePath;
         if (new FileInfo(path).LinkTarget != null) throw new IOException();
         if (File.Exists(path)) LocalPath.Check(path);
-        string temp = Path.Combine(directory, $"pref-{Guid.NewGuid():N}.tmp");
+        string temp = Path.Combine(storage.DataDirectory, $"pref-{Guid.NewGuid():N}.tmp");
         bool created = false;
         try
         {
@@ -72,11 +70,11 @@ public partial class Shell
     long lastInteraction = Environment.TickCount64;
     readonly DispatcherTimer idleWatch = new() { Interval = TimeSpan.FromSeconds(1) };
 
-    void SetupPreferences(Guid? id, bool interactive)
+    void SetupPreferences(bool interactive)
     {
         if (interactive)
         {
-            prefs = new PreferenceStore(id);
+            prefs = new PreferenceStore(storage);
             try { settings = prefs.Read(); }
             catch (Exception) { preferenceError = true; }
         }

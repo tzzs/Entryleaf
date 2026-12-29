@@ -141,13 +141,14 @@ public partial class Shell : Window
         InitializeComponent();
         interactiveSession=interactive && testId==null && !legacy;
         allowWindowsPrompt=interactiveSession;
-        SetupPreferences(testId,interactive);
+        SetupPreferences(interactive);
         ConnectManagement();
         Frame.SizeChanged += (_,e) => {
             if (e.WidthChanged) ArrangeShell(e.NewSize.Width);
         };
         using var identity = WindowsIdentity.GetCurrent();
         standard = !new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        if (interactiveSession) Loaded += (_, _) => RecoverTransfers();
         target = new Garden(this, Login, Secret);
         GardenPage.Click += (_,_) => NavigateDemo(DemoSite.Garden);
         AtlasPage.Click += (_,_) => NavigateDemo(DemoSite.Atlas);

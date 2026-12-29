@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using Product = Entryleaf.WindowsBrowserSources.Product;
 
@@ -16,7 +17,8 @@ public partial class Shell
     {
         Product source;
         // Only a user-selected file survives the handoff and can be offered for deletion.
-        (BrowserImport Plan, string? SelectedPath)? pendingReview;
+        (PersonalVault.ImportReview Plan, SelectedExport? Selection)? pendingReview;
+        (string Message, Product Source, SelectedExport? Cleanup)? pendingCompletion;
         bool acceptingDrop;
 
         TextBox CopyableText(string value, string label)
@@ -29,6 +31,14 @@ public partial class Shell
             };
             AutomationProperties.SetName(field, label);
             field.GotKeyboardFocus += (_, _) => field.SelectAll();
+            // Ctrl+C and the context menu must use the same protected copy as the button.
+            CommandManager.AddPreviewExecutedHandler(field, (_, e) => {
+                if (e.Command != ApplicationCommands.Copy) return;
+                e.Handled = true;
+                if (!Active || working || field.SelectionLength == 0) return;
+                try { copy(field.SelectedText); }
+                catch (Exception) { Message("暂时无法访问剪贴板，请稍后重试。", true); }
+            });
             return field;
         }
 
@@ -39,7 +49,7 @@ public partial class Shell
             var header = new DockPanel();
             var button = ActionButton(action, id, () => {
                 try { copy(value); Message(confirmation); }
-                catch (Exception) { Message("无法访问剪贴板，请手动复制下方内容。", true); }
+                catch (Exception) { Message("暂时无法访问剪贴板，请稍后重试。", true); }
             });
             button.Margin = new Thickness(8, 0, 0, 0);
             button.MinHeight = 30;
@@ -162,9 +172,14 @@ public partial class Shell
             if (!acceptingDrop || working || !Active) return false;
             try
             {
-                byte[] bytes = Csv.ReadSelected(path);
+                if (BrowserTransfer.IsAutomaticPath(directory, path))
+                {
+                    Message("这是自动接收目录，请等待接收完成。手动导入请选择独立保存的文件。", true);
+                    return false;
+                }
+                byte[] bytes = SelectedExport.Read(path, out var selection);
                 StopTransfer();
-                PreviewExport(bytes, path);
+                PreviewExport(bytes, selection);
                 return true;
             }
             catch (Exception ex)
@@ -190,14 +205,16 @@ public partial class Shell
             var instruction = ToolText(info.Instructions, 14, true);
             instruction.Margin = new Thickness(0, 6, 0, 0);
             guideStack.Children.Add(instruction);
-            var note = ToolText("点击下方按钮后，接收路径会自动复制。在「另存为」文件名栏按 Ctrl+V 粘贴并回车保存即可自动接管（5 分钟有效，读取后立即删除临时文件）。", 13, false, "Muted");
+            var note = ToolText("接收路径有效 5 分钟。点击复制路径会启用 Windows EFS 加密临时目录，首次使用可能为当前用户创建加密证书。浏览器仍能读取导出内容。", 13, false, "Muted");
             note.Margin = new Thickness(0, 6, 0, 0);
             note.LineHeight = 19;
             guideStack.Children.Add(note);
             var destination = new StackPanel();
             var existing = new StackPanel();
+            string settingsUrl = WindowsBrowserSources.SettingsAddress(browser);
             var actions = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
-            actions.Children.Add(ActionButton($"复制路径并打开 {browser}", "ReceiveExport", Start, true));
+            actions.Children.Add(ActionButton($"复制路径并打开 {browser}", "ReceiveExport", () => Start(true), true));
+            actions.Children.Add(ActionButton("只复制接收路径", "ReceiveExportOnly", () => Start(false)));
             actions.Children.Add(ActionButton("取消", "CancelTransfer", () => Home()));
             guideStack.Children.Add(actions);
 
@@ -211,20 +228,23 @@ public partial class Shell
             content.Children.Add(destination);
             content.Children.Add(existing);
 
+            existing.Children.Add(CopyCard("手动打开密码管理器", settingsUrl, "浏览器设置地址",
+                "复制地址", "CopySettingsUrl", $"请在 {browser} 地址栏粘贴并打开，然后回来点「只复制接收路径」。"));
             ToolHeading(existing, "已经导出过密码？");
             var select = ActionButton("选择 CSV…", "PickExport", SelectFile);
             select.Margin = new Thickness(0);
-            AddToolRow(existing, "从本机文件导入", "或将导出的 CSV 直接拖放到下方区域。导入后可一键删除明文副本。", select);
+            AddToolRow(existing, "从本机文件导入", "已有的 CSV 可能留下明文。导入后的覆盖和删除无法保证物理擦除。", select);
             existing.Children.Add(CreateDropZone("将导出的 CSV 文件拖放到此处", "支持 Chrome / Edge 标准导出格式 · 仅限本机单个文件", "DropCsvZone"));
 
-            void Start()
+            void Start(bool openBrowser)
             {
+                if (transfer != null) return;
                 try { transfer = new BrowserTransfer(directory, browser, Environment.TickCount64); }
-                catch (Exception) { Message("无法创建接收目录。请检查文件权限，或选择已有的 CSV。", true); return; }
+                catch (Exception) { Message("无法创建 EFS 加密接收目录。请检查 Windows 版本、文件系统和权限。未复制接收路径。", true); return; }
                 string destPath = transfer.Destination;
-                string settingsUrl = WindowsBrowserSources.SettingsAddress(browser);
+                note.Text = "请在 5 分钟内直接另存到此 EFS 加密目录。不要从别处移动文件。读取后将尝试删除临时 CSV。";
                 stepHost.Content = StepBar(2);
-                existing.Visibility = Visibility.Collapsed;
+                existing.Children.Clear();
                 actions.Children.Clear();
                 actions.Children.Add(ActionButton("取消接收", "CancelTransfer", () => Home("已取消接收，个人库未更改。")));
 
@@ -238,9 +258,14 @@ public partial class Shell
                 destination.Children.Add(CreateDropZone("顺手存到了桌面或下载文件夹？", "可直接把导出的 CSV 拖到这里，无需取消重来", "WaitingDropZone"));
 
                 poll.Start();
-                Message($"正在等待 {browser} 保存。保存后会自动接管并提醒你切回核对。");
-                try { launch(browser, destPath); }
-                catch (Exception) { Message($"请手动打开 {browser}，并复制下方的接收路径。锁定后将取消接收。", true); }
+                try { copy(destPath); }
+                catch (Exception) { Message("未能复制接收路径，请点「重新复制路径」并核对后再保存。", true); return; }
+                Message(openBrowser
+                    ? "已复制接收路径。如果只打开了新标签页，请用下方的设置地址打开密码管理器，再重新复制路径。"
+                    : $"已复制接收路径，请切回 {browser} 导出。保存后回到这里核对。");
+                if (!openBrowser) return;
+                try { launch(browser); }
+                catch (Exception) { Message($"请手动打开 {browser}。接收路径已复制，锁定后将取消接收。", true); }
             }
 
             void SelectFile()
@@ -250,7 +275,13 @@ public partial class Shell
                 {
                     string? file = pick();
                     if (!Active || file == null) return;
-                    PreviewExport(Csv.ReadSelected(file), file);
+                    if (BrowserTransfer.IsAutomaticPath(directory, file))
+                    {
+                        Message("这是自动接收目录，请选择独立保存的文件。", true);
+                        return;
+                    }
+                    var bytes = SelectedExport.Read(file, out var selection);
+                    PreviewExport(bytes, selection);
                 }
                 catch (Exception ex) { if (Current) Message(ImportError(ex) + " 请检查原文件。", true); }
             }
@@ -260,9 +291,14 @@ public partial class Shell
         {
             if (!Current || working) return;
             if (!owner.Ready) { owner.ClearVault("会话已变化，已取消接收。"); return; }
+            if (pendingCompletion is { } completed)
+            {
+                if (foreground()) Home(completed.Message, completed.Source, completed.Cleanup);
+                return;
+            }
             if (pendingReview is { } ready)
             {
-                if (foreground()) Review(ready.Plan, ready.SelectedPath);
+                if (foreground()) Review(ready.Plan, ready.Selection);
                 return;
             }
             if (transfer == null) return;
@@ -271,7 +307,7 @@ public partial class Shell
                 var bytes = transfer.TryReceive(Environment.TickCount64);
                 if (bytes == null) return;
                 StopTransfer();
-                PreviewExport(bytes, selectedPath: null);
+                PreviewExport(bytes, selection: null);
             }
             catch (Exception ex)
             {
@@ -281,6 +317,7 @@ public partial class Shell
         }
 
         static string ImportError(Exception ex) => (ex as InvalidDataException)?.Message switch {
+            "TRANSFER_UNPROTECTED" => "文件未继承 EFS 加密，已停止导入。请检查原保存位置，明文可能仍有残留。",
             "INPUT_SIZE" => "文件超过 2 MiB，请分批导入。",
             "FIELD_SIZE" or "ROW_LIMIT" or "VAULT_CAPACITY" => "每个字段最多 16,384 个字符，个人库最多保存 10,000 条。",
             "HEADER" or "COLUMN_COUNT" or "CSV_SYNTAX" => "CSV 表头、列数或引号有误，请从浏览器重新导出。",
@@ -288,7 +325,7 @@ public partial class Shell
             _ => "无法读取导出内容。请使用本机固定磁盘上未被占用的 CSV 文件。"
         };
 
-        async void PreviewExport(byte[] bytes, string? selectedPath)
+        async void PreviewExport(byte[] bytes, SelectedExport? selection)
         {
             acceptingDrop = false;
             working = true;
@@ -296,17 +333,17 @@ public partial class Shell
             try
             {
                 var target = store!;
-                var plan = await Task.Run(() => BrowserImport.Preview(bytes, source, target.Rows));
+                var plan = await Task.Run(() => target.PreviewImport(bytes, source));
                 if (!Current) return;
-                if (foreground()) Review(plan, selectedPath);
+                if (foreground()) Review(plan, selection);
                 else
                 {
                     // Finish consuming the temporary file while the browser has focus, notify via
                     // taskbar flash, and keep sites and account labels hidden until the user returns.
-                    ShowPage($"核对 {source} 密码", selectedPath == null
-                        ? "文件已接收并安全移除临时明文。请返回 Entryleaf 查看预览。"
+                    ShowPage($"核对 {source} 密码", selection == null
+                        ? "文件已接收。请返回 Entryleaf 查看预览，并检查是否有清理提醒。"
                         : "文件已读取，原文件仍保留。请返回 Entryleaf 查看预览。");
-                    pendingReview = (plan, selectedPath);
+                    pendingReview = (plan, selection);
                     poll.Start();
                     owner.NotifyReceived();
                 }
@@ -315,7 +352,7 @@ public partial class Shell
             {
                 if (!Current) return;
                 Offer(source);
-                Message(ImportError(ex) + (selectedPath == null ? " 请重新发起接收。" : " 原文件仍保留。"), true);
+                Message(ImportError(ex) + (selection == null ? " 请重新发起接收。" : " 原文件仍保留。"), true);
             }
             finally { CryptographicOperations.ZeroMemory(bytes); working = false; }
         }

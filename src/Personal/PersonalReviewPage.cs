@@ -14,7 +14,7 @@ public partial class Shell
 {
     sealed partial class PersonalPage
     {
-        void Review(BrowserImport plan, string? selectedPath)
+        void Review(PersonalVault.ImportReview plan, SelectedExport? selection)
         {
             acceptingDrop = false;
             var added = plan.Added;
@@ -50,8 +50,8 @@ public partial class Shell
                 content.Children.Add(ToolText($"跳过的记录中，{plan.Ambiguous} 条在文件内存在同站同名的不同密码，其余网址无效、不受支持或密码为空。", 12.5, false, "Muted"));
             if (conflicts.Length > 0)
                 content.Children.Add(ToolText("冲突项默认保留原记录。勾选后将使用导入的整条记录，包括密码、网址和备注。", 13));
-            if (selectedPath != null)
-                content.Children.Add(ToolBanner("所选 CSV 仍含明文密码。确认导入后可一键删除该文件，或自行清理。", "Danger", "DangerSoft", "DangerBorder"));
+            if (selection != null)
+                content.Children.Add(ToolBanner("所选 CSV 仍含明文密码。取消或没有可导入记录时，请自行检查并清理原文件。", "Danger", "DangerSoft", "DangerBorder"));
 
             var actions = new WrapPanel();
             var commit = ActionButton("确认导入", "CommitPersonal", Commit, true);
@@ -91,6 +91,14 @@ public partial class Shell
                 content.Children.Add(bulk);
             }
 
+            var collisions = new HashSet<(string, string)>();
+            if (conflicts.Length > 0)
+            {
+                var seen = new HashSet<(string, string)>();
+                foreach (var label in store.Listings.Select(r => (r.Origin, r.Masked))
+                    .Concat(added.Select(r => (r.Origin, r.Masked))))
+                    if (!seen.Add(label)) collisions.Add(label);
+            }
             refreshPage = Pages(content, conflicts.Length + added.Length, (panel, index) => {
                 bool conflict = index < conflicts.Length;
                 var item = conflict ? conflicts[index] : added[index - conflicts.Length];
@@ -98,11 +106,14 @@ public partial class Shell
                 var check = new CheckBox { Content = "使用导入值", IsChecked = replacements.Contains(index), MinHeight = 32,
                     VerticalContentAlignment = VerticalAlignment.Center };
                 check.SetResourceReference(Control.ForegroundProperty, "Ink");
-                AutomationProperties.SetName(check, item.Origin + " " + item.Masked + " 使用导入值");
+                bool ambiguous = collisions.Contains((item.Origin, item.Masked));
+                string label = ambiguous ? $"{item.Masked} · 冲突 {index + 1}" : item.Masked + " · 密码冲突";
+                AutomationProperties.SetName(check, item.Origin + " " + label + " 使用导入值");
                 AutomationProperties.SetAutomationId(check, "ReplacePersonal" + index);
                 check.Checked += ChooseReplacement;
                 check.Unchecked += ChooseReplacement;
-                AddToolRow(panel, item.Origin, item.Masked + " · 密码冲突", check);
+                if (ambiguous) AddConflictChoice(panel, plan, item, label, index, check);
+                else AddToolRow(panel, item.Origin, label, check);
 
                 void ChooseReplacement(object sender, RoutedEventArgs e)
                 {
@@ -122,19 +133,33 @@ public partial class Shell
             async void Commit()
             {
                 if (added.Length + replacements.Count == 0 || !Active) return;
-                var target = store!;
+                Conceal();
                 working = true;
                 content.IsEnabled = false;
                 Message("正在加密并核对写入结果…");
                 try
                 {
-                    var rows = plan.Merge(replacements);
-                    await Task.Run(() => target.Save(rows));
+                    var selected = new HashSet<int>(replacements);
+                    await Task.Run(() => plan.Commit(selected));
                     if (Current)
                     {
-                        string note = selectedPath == null ? "" : " 如不再需要原始 CSV，可点击下方按钮立即删除。";
-                        Home($"已从 {source} 新增 {added.Length} 条，替换 {replacements.Count} 条。" + note,
-                            justImported: source, cleanupCandidate: selectedPath);
+                        bool offerCleanup = selection?.CanDelete == true;
+                        string note = selection == null ? "" : !offerCleanup
+                            ? " 无法确认原 CSV 的文件标识，请自行检查并清理明文文件。"
+                            : plan.Skipped > 0 || replacements.Count < conflicts.Length
+                                ? " 原 CSV 中有未导入的记录。请先核对这些记录，再清理明文文件。"
+                                : " 原 CSV 仍含明文密码。";
+                        string summary = $"已从 {source} 新增 {added.Length} 条，替换 {replacements.Count} 条。" + note;
+                        var cleanup = offerCleanup ? selection : null;
+                        if (foreground()) Home(summary, justImported: source, cleanupCandidate: cleanup);
+                        else
+                        {
+                            ShowPage("导入已完成", selection == null ? "请返回 Entryleaf 核对保存结果。"
+                                : "原 CSV 仍含明文。请返回 Entryleaf 核对后清理。");
+                            pendingCompletion = (summary, source, cleanup);
+                            poll.Start();
+                            owner.NotifyReceived();
+                        }
                     }
                 }
                 catch (PersonalVaultChangedException)
@@ -147,6 +172,47 @@ public partial class Shell
                 }
                 finally { working = false; content.IsEnabled = true; }
             }
+        }
+
+        // Two accounts at the same site may have the same masked label. Allow
+        // explicit, short-lived verification without showing a password or note.
+        void AddConflictChoice(Panel panel, PersonalVault.ImportReview plan, VaultListing item,
+            string label, int index, CheckBox check)
+        {
+            var controls = new StackPanel();
+            var display = new ProtectedTextBlock { Visibility = Visibility.Collapsed,
+                Margin = new Thickness(12, 4, 12, 8), FontSize = 14 };
+            display.SetResourceReference(Control.ForegroundProperty, "Ink");
+            AutomationProperties.SetAutomationId(display, "ConflictUsername" + index);
+            string prompt = $"核对冲突 {index + 1} 的用户名 15 秒";
+            Button verify = null!;
+            verify = ActionButton("核对用户名", "CheckConflict" + index, () => {
+                bool wasVisible = display.IsVisible;
+                Conceal();
+                if (wasVisible) return;
+                try { display.Show(plan.ConflictUsername(index)); }
+                catch (System.Security.Cryptography.CryptographicException)
+                {
+                    Message("无法安全显示用户名，请稍后再试。", true);
+                    return;
+                }
+                display.Visibility = Visibility.Visible;
+                verify.Content = "隐藏用户名";
+                AutomationProperties.SetName(verify, "隐藏用户名");
+                hide = () => {
+                    display.Clear();
+                    display.Visibility = Visibility.Collapsed;
+                    verify.Content = "核对用户名";
+                    AutomationProperties.SetName(verify, prompt);
+                };
+                reveal.Start();
+            });
+            AutomationProperties.SetName(verify, prompt);
+            verify.Margin = new Thickness(0);
+            controls.Children.Add(check);
+            controls.Children.Add(verify);
+            AddToolRow(panel, item.Origin, label, controls);
+            panel.Children.Add(display);
         }
     }
 }

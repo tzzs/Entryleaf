@@ -9,7 +9,6 @@
     <Nullable>enable</Nullable>
     <ApplicationIcon>../../art/Entryleaf.ico</ApplicationIcon>
     <ApplicationManifest>../../app.manifest</ApplicationManifest>
-    <NuGetAudit>false</NuGetAudit>
     <RestoreSources>$(MSBuildProjectDirectory)\..\..\obj\windows-sdk</RestoreSources>
     <RestorePackagesPath>$(MSBuildProjectDirectory)\..\..\obj\local-packages</RestorePackagesPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
