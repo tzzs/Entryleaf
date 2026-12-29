@@ -240,24 +240,41 @@ function Stop-TestUpgrade([int]$Round, [int]$DelayMs) {
     $before = @(Get-ChildItem -LiteralPath $target -File -Force -Filter 'is-*.tmp' | ForEach-Object FullName)
     $started = [datetime]::UtcNow
     $parent = Start-Process -FilePath "$root\$name.exe" -ArgumentList $argsForSetup -WindowStyle Hidden -PassThru
+    if (!$parent) { throw 'No process returned for the test installer' }
     $child = $null
+    $stage = 'identify installer worker'
     try {
         $deadline = [datetime]::UtcNow.AddSeconds(45)
+        $reportedMissingPath = $false
         while (!$parent.HasExited -and [datetime]::UtcNow -lt $deadline) {
             $workers = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($parent.Id)" |
                 Where-Object { $_.Name -in "$name.tmp", 'setup.tmp' })
             if ($workers.Count -eq 1) {
                 $worker = $workers[0]
+                # A newly observed CIM row can have no executable path yet.
+                # Re-query the parent. Never act on a PID from an incomplete row.
+                if ([string]::IsNullOrWhiteSpace($worker.ExecutablePath)) {
+                    if (!$reportedMissingPath) { Write-Host 'Waiting for installer worker path' }
+                    $reportedMissingPath = $true
+                    Start-Sleep -Milliseconds 25
+                    continue
+                }
+                if (!$worker.ExecutablePath.StartsWith("$env:TEMP\is-", [StringComparison]::OrdinalIgnoreCase)) {
+                    throw 'Unexpected installer worker directory'
+                }
                 $child = [Diagnostics.Process]::GetProcessById($worker.ProcessId)
                 $null = $child.Handle
-                if (!$worker.ExecutablePath.StartsWith("$env:TEMP\is-", [StringComparison]::OrdinalIgnoreCase) -or
-                    $worker.ExecutablePath -ine $child.MainModule.FileName -or $parent.SessionId -ne $child.SessionId -or
-                    $child.StartTime -lt $parent.StartTime.AddSeconds(-1)) { throw 'Unexpected installer worker' }
+                $parentStart = $parent.StartTime
+                if (!$parentStart -or $worker.ExecutablePath -ine $child.MainModule.FileName -or
+                    $parent.SessionId -ne $child.SessionId -or $child.StartTime -lt $parentStart.AddSeconds(-1)) {
+                    throw 'Unexpected installer worker'
+                }
                 break
             }
             Start-Sleep -Milliseconds 25
         }
         if (!$child) { throw 'Cannot identify the installer worker' }
+        $stage = 'wait for assembly replacement'
         while (!$child.HasExited -and !$parent.HasExited -and [datetime]::UtcNow -lt $deadline) {
             # Allow the installer to replace the file while we check its version.
             try {
@@ -265,10 +282,12 @@ function Stop-TestUpgrade([int]$Round, [int]$DelayMs) {
                 try { $hash = (Get-FileHash -InputStream $file).Hash } finally { $file.Dispose() }
             } catch [IO.IOException] { continue }
             if ($hash -ceq $nextHash) {
+                $stage = 'interrupt verified installer'
                 if ($DelayMs) { Start-Sleep -Milliseconds $DelayMs }
                 $child.Kill()
                 if (!$child.WaitForExit(20000) -or !$parent.WaitForExit(30000) -or
                     (Test-Path -LiteralPath "$target\Entryleaf.exe")) { throw 'An interrupted installation is launchable' }
+                $stage = 'record interrupted writes'
                 Record-InterruptedWrites $before $logPath $started ([datetime]::UtcNow)
                 Write-Host 'PASS | interrupted during replacement, launcher withheld'
                 return
@@ -276,6 +295,9 @@ function Stop-TestUpgrade([int]$Round, [int]$DelayMs) {
             Start-Sleep -Milliseconds 10
         }
         throw 'Missed the installer interruption point'
+    } catch {
+        Write-Host "Interruption $Round failed at '$stage', line $($_.InvocationInfo.ScriptLineNumber)"
+        throw
     } finally {
         if ($child) { $child.Dispose() }
         $parent.Dispose()
