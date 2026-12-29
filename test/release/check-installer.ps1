@@ -152,12 +152,15 @@ $fragments = @{}
 function Record-InterruptedWrites {
     $payload = Get-ChildItem -LiteralPath $app -File -Force | Where-Object Extension -ne '.pdb'
     foreach ($file in Get-ChildItem -LiteralPath $target -File -Force -Filter 'is-*.tmp') {
+        # Never refresh an earlier fingerprint. Each repair must preserve it.
+        if ($fragments.ContainsKey($file.FullName)) { continue }
         if ($file.FullName -ne $unrelated) { Write-SetupFileSummary $file 'interrupted' }
         if ($file.Name -cnotmatch '^is-[A-Z0-9]{10}\.tmp$' -or $file.FullName -eq $unrelated -or
             ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Length -gt 32MB) { continue }
         $bytes = [IO.File]::ReadAllBytes($file.FullName)
         $used = $bytes.Length
         while ($used -and !$bytes[$used-1]) { $used-- }
+        if (!$used) { Write-Host "Interrupted write has no nonzero bytes (length $($file.Length))" }
         if ($used -lt 4096 -or $used -eq $bytes.Length) { continue }
         foreach ($source in $payload) {
             if ($source.Length -ne $bytes.Length) { continue }
@@ -173,14 +176,14 @@ function Record-InterruptedWrites {
     }
 }
 
-function Stop-TestUpgrade {
+function Stop-TestUpgrade([int]$Round, [int]$DelayMs) {
     # Only the installer we just built, in a disposable hosted VM. Keep the process
     # handle open to avoid acting on a recycled PID. Never kill a process by name.
     if (!$Hosted) { throw 'Requires a disposable installer test VM' }
     $name = "Entryleaf-$new-win-x64-setup"
     $nextHash = (Get-FileHash -LiteralPath "$app\Entryleaf.dll").Hash
     $argsForSetup = @('/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/NORESTART',
-        '/NOICONS', '/NOCLOSEAPPLICATIONS', '/NORESTARTAPPLICATIONS', "/DIR=""$target""", "/LOG=""$root\interrupt.log""")
+        '/NOICONS', '/NOCLOSEAPPLICATIONS', '/NORESTARTAPPLICATIONS', "/DIR=""$target""", "/LOG=""$root\interrupt-$Round.log""")
     $parent = Start-Process -FilePath "$root\$name.exe" -ArgumentList $argsForSetup -WindowStyle Hidden -PassThru
     $child = $null
     try {
@@ -207,6 +210,7 @@ function Stop-TestUpgrade {
                 try { $hash = (Get-FileHash -InputStream $file).Hash } finally { $file.Dispose() }
             } catch [IO.IOException] { continue }
             if ($hash -ceq $nextHash) {
+                if ($DelayMs) { Start-Sleep -Milliseconds $DelayMs }
                 $child.Kill()
                 if (!$child.WaitForExit(20000) -or !$parent.WaitForExit(30000) -or
                     (Test-Path -LiteralPath "$target\Entryleaf.exe")) { throw 'An interrupted installation is launchable' }
@@ -297,25 +301,35 @@ foreach ($relative in 'Entryleaf.exe','Entryleaf.dll','Entryleaf.Vault.exe','zh-
     finally { $held.Dispose() }
     Assert-InstalledPayload $previous "failed upgrade ($relative)" $symbolHash
 }
-if ($Hosted) {
-    # Same temporary naming convention, same executable prefix, different content.
-    $unrelated = Join-Path $target 'is-QA12345678.tmp'
-    $copy = [IO.File]::ReadAllBytes("$target\unins000.exe")
-    $copy[-1] = $copy[-1] -bxor 1
-    $stream = [IO.File]::Open($unrelated, 'CreateNew', 'Write', 'None')
-    try { $stream.Write($copy) } finally { $stream.Dispose() }
-    $unchanged = (Get-FileHash -LiteralPath $unrelated).Hash
-    Stop-TestUpgrade
-    Assert-InstallerFixture 'interrupted replacement'
+# Repeat the original timing before sampling later writes on disposable PR runners.
+# Verify every round independently. A later success cannot hide an earlier failure.
+$delays = @(0)
+if ($Hosted -and $env:GITHUB_EVENT_NAME -eq 'pull_request') { $delays = @(0, 0, 0, 1, 4, 12) }
+$round = 0
+foreach ($delay in $delays) {
+    $round++
+    $suffix = if ($round -eq 1) { '' } else { "-$round" }
+    if ($Hosted) {
+        Write-Host "Upgrade interruption round $round of $($delays.Count), requested delay $delay ms"
+        # Same temporary naming convention, same executable prefix, different content.
+        $unrelated = Join-Path $target 'is-QA12345678.tmp'
+        $copy = [IO.File]::ReadAllBytes("$target\unins000.exe")
+        $copy[-1] = $copy[-1] -bxor 1
+        $stream = [IO.File]::Open($unrelated, 'CreateNew', 'Write', 'None')
+        try { $stream.Write($copy) } finally { $stream.Dispose() }
+        $unchanged = (Get-FileHash -LiteralPath $unrelated).Hash
+        Stop-TestUpgrade $round $delay
+        Assert-InstallerFixture "interrupted replacement$suffix"
+    }
+    Invoke-InstallerCheck $new "upgrade$suffix"
+    if ($Hosted) {
+        if ((Get-FileHash -LiteralPath $unrelated).Hash -cne $unchanged) { throw 'Unrelated temporary file changed' }
+        [IO.File]::Delete($unrelated)
+    }
+    Assert-InstalledPayload $app "upgrade$suffix"
+    Invoke-InstallerCheck $old "rollback$suffix"
+    Assert-InstalledPayload $previous "rollback$suffix"
 }
-Invoke-InstallerCheck $new 'upgrade'
-if ($Hosted) {
-    if ((Get-FileHash -LiteralPath $unrelated).Hash -cne $unchanged) { throw 'Unrelated temporary file changed' }
-    [IO.File]::Delete($unrelated)
-}
-Assert-InstalledPayload $app 'upgrade'
-Invoke-InstallerCheck $old 'rollback'
-Assert-InstalledPayload $previous 'rollback'
 Invoke-InstallerCheck $bad 'mismatched-launcher'
 Assert-InstallerFixture 'launcher rejected'
 Invoke-InstallerCheck $old 'repair'
