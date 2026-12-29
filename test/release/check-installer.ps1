@@ -227,6 +227,24 @@ function Test-PreallocationCheck {
     Write-Host 'PASS | synthetic preallocation, wrong target, existing file, wrong time and altered bytes'
 }
 
+# Opening the destination DLL to poll its digest races Setup's exclusive
+# preflight. Read only its per-round log until Inno reports the rename.
+function Test-AssemblyRecorded([string]$LogPath, [string]$AssemblyPath) {
+    if (![IO.File]::Exists($LogPath)) { return $false }
+    $stream = [IO.File]::Open($LogPath, 'Open', 'Read', 'ReadWrite, Delete')
+    try {
+        $reader = [IO.StreamReader]::new($stream)
+        try { $log = $reader.ReadToEnd() } finally { $reader.Dispose() }
+    } finally { $stream.Dispose() }
+    $entry = "Dest filename: $AssemblyPath" + [Environment]::NewLine
+    $offset = $log.LastIndexOf($entry, [StringComparison]::OrdinalIgnoreCase)
+    if ($offset -lt 0) { return $false }
+    $offset += $entry.Length
+    $installed = $log.IndexOf('Successfully installed the file.', $offset, [StringComparison]::Ordinal)
+    $next = $log.IndexOf('Dest filename: ', $offset, [StringComparison]::OrdinalIgnoreCase)
+    return $installed -ge 0 -and ($next -lt 0 -or $installed -lt $next)
+}
+
 function Stop-TestUpgrade([int]$Round, [int]$DelayMs) {
     # Only the installer we just built, in a disposable hosted VM. Keep the process
     # handle open to avoid acting on a recycled PID. Never kill a process by name.
@@ -276,23 +294,28 @@ function Stop-TestUpgrade([int]$Round, [int]$DelayMs) {
         if (!$child) { throw 'Cannot identify the installer worker' }
         $stage = 'wait for assembly replacement'
         while (!$child.HasExited -and !$parent.HasExited -and [datetime]::UtcNow -lt $deadline) {
-            # Allow the installer to replace the file while we check its version.
-            try {
-                $file = [IO.File]::Open("$target\Entryleaf.dll", 'Open', 'Read', 'ReadWrite, Delete')
-                try { $hash = (Get-FileHash -InputStream $file).Hash } finally { $file.Dispose() }
-            } catch [IO.IOException] { continue }
-            if ($hash -ceq $nextHash) {
+            if (Test-AssemblyRecorded $logPath "$target\Entryleaf.dll") {
                 $stage = 'interrupt verified installer'
                 if ($DelayMs) { Start-Sleep -Milliseconds $DelayMs }
                 $child.Kill()
                 if (!$child.WaitForExit(20000) -or !$parent.WaitForExit(30000) -or
                     (Test-Path -LiteralPath "$target\Entryleaf.exe")) { throw 'An interrupted installation is launchable' }
+                # The log is a timing signal only. Independently require the
+                # intended new bytes on disk after both processes have exited.
+                $stage = 'verify interrupted assembly'
+                if ((Get-FileHash -LiteralPath "$target\Entryleaf.dll").Hash -cne $nextHash) {
+                    throw 'Interrupted installation does not contain the new assembly'
+                }
                 $stage = 'record interrupted writes'
                 Record-InterruptedWrites $before $logPath $started ([datetime]::UtcNow)
                 Write-Host 'PASS | interrupted during replacement, launcher withheld'
                 return
             }
             Start-Sleep -Milliseconds 10
+        }
+        if ((Test-Path -LiteralPath $logPath) -and
+            (Select-String -LiteralPath $logPath -SimpleMatch 'Upgrade stopped before replacing files:' -Quiet)) {
+            throw 'Installer stopped during exclusive preflight before the interruption point'
         }
         throw 'Missed the installer interruption point'
     } catch {
