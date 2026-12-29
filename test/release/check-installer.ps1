@@ -133,6 +133,17 @@ function Assert-InstallerFixture([string]$Step) {
     Write-Host "PASS | same vault and backup unchanged, opened and restored after $Step"
 }
 
+# Show the shape of an unexpected file without printing user paths or contents.
+# Reporting a file never exempts it from the install or repair checks.
+function Write-SetupFileSummary([IO.FileInfo]$File, [string]$Phase) {
+    $kind = if ($File.Name -cmatch '^is-[A-Z0-9]{10}\.tmp$') { 'inno-temp' }
+        elseif ($File.Name -ieq 'Entryleaf.pdb') { 'symbols' }
+        elseif ($File.Extension -ieq '.tmp') { 'other-temp' }
+        else { 'unknown' }
+    $location = if ($File.DirectoryName -eq $target) { 'root' } else { 'subdirectory' }
+    Write-Host "Installer $Phase | $location $kind bytes=$($File.Length) attributes=$([int]$File.Attributes)"
+}
+
 # A hard stop can leave a preallocated Inno write in the installation root.
 # Recognize only a byte-for-byte prefix of a package file followed by zeroes.
 # Setup must not delete a partial file on this heuristic. The test records its
@@ -141,6 +152,7 @@ $fragments = @{}
 function Record-InterruptedWrites {
     $payload = Get-ChildItem -LiteralPath $app -File -Force | Where-Object Extension -ne '.pdb'
     foreach ($file in Get-ChildItem -LiteralPath $target -File -Force -Filter 'is-*.tmp') {
+        if ($file.FullName -ne $unrelated) { Write-SetupFileSummary $file 'interrupted' }
         if ($file.Name -cnotmatch '^is-[A-Z0-9]{10}\.tmp$' -or $file.FullName -eq $unrelated -or
             ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Length -gt 32MB) { continue }
         $bytes = [IO.File]::ReadAllBytes($file.FullName)
@@ -212,7 +224,7 @@ function Stop-TestUpgrade {
 }
 
 function Assert-InstalledPayload([string]$Source, [string]$Step, [string]$SymbolsHash) {
-    $expected = Get-ChildItem -LiteralPath $Source -File -Recurse -Force | Where-Object Extension -ne '.pdb'
+    $expected = @(Get-ChildItem -LiteralPath $Source -File -Recurse -Force | Where-Object Extension -ne '.pdb')
     foreach ($file in $expected) {
         $relative = [IO.Path]::GetRelativePath($Source, $file.FullName)
         $installed = Join-Path $target $relative
@@ -236,7 +248,18 @@ function Assert-InstalledPayload([string]$Source, [string]$Step, [string]$Symbol
         if ((Get-FileHash -LiteralPath $symbols).Hash -cne $SymbolsHash) { throw "Unexpected symbols after $Step" }
         $files = @($files | Where-Object FullName -ne $symbols)
     }
-    if ($files.Count -ne $expected.Count) { throw "Unexpected files after $Step" }
+    if ($files.Count -ne $expected.Count) {
+        $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($sourceFile in $expected) {
+            $null = $paths.Add([IO.Path]::GetRelativePath($Source, $sourceFile.FullName))
+        }
+        foreach ($actual in $files) {
+            if (!$paths.Contains([IO.Path]::GetRelativePath($target, $actual.FullName))) {
+                Write-SetupFileSummary $actual "after $Step"
+            }
+        }
+        throw "Unexpected files after $Step (expected $($expected.Count), found $($files.Count))"
+    }
     foreach ($test in '--check-release-files','--check-personal-vault') {
         $appHost = Start-Process -FilePath "$target\Entryleaf.exe" -ArgumentList $test -WindowStyle Hidden -PassThru
         try {
